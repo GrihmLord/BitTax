@@ -72,3 +72,8 @@ test('ratioOf is safe at the edges', () => {
     assert.equal(ratioOf(50n, 100n), 0.5);
     assert.equal(ratioOf(100n, 100n), 1);
 });
+
+test('formats whole dollars beyond the integer safety limit', () => {
+    assert.equal(formatUSD(900719925474099301n), '$9,007,199,254,740,993.01');
+    assert.equal(formatUSD(-900719925474099301n), '-$9,007,199,254,740,993.01');
+});

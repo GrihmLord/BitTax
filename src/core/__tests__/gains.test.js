@@ -203,3 +203,40 @@ test('an empty history produces an empty, well-formed report', () => {
     assert.deepEqual(result.openLots, []);
     assert.equal(result.summary.netGainCents, 0n);
 });
+
+test('splits tiny positive and negative net proceeds without reversing any share', () => {
+    const purchases = Array.from({ length: 6 }, (_, index) => ({
+        id: 'buy-' + index,
+        type: 'BUY',
+        date: '2022-01-01',
+        amount: '1',
+        price: '1',
+    }));
+    for (const fee of ['0', '0.06']) {
+        const sale = { id: 'sale', type: 'SELL', date: '2023-02-01', amount: '6', price: '0.005', fee };
+        const result = run([...purchases, sale]);
+        const direction = fee === '0' ? 1n : -1n;
+        assert.deepEqual(result.disposals.map(({ proceedsCents }) => proceedsCents), [direction, 0n, direction, 0n, direction, 0n]);
+        assert.equal(result.summary.proceedsCents, 3n * direction);
+    }
+});
+
+test('ranks HIFO using the exact remaining basis per unit', () => {
+    const result = run([
+        { id: 'lower', type: 'BUY', date: '2022-01-01', amount: '3', price: '0.006667' },
+        { id: 'higher', type: 'BUY', date: '2022-01-02', amount: '1', price: '0.01' },
+        { id: 'sale', type: 'SELL', date: '2023-02-01', amount: '1', price: '0.05' },
+    ], { method: 'HIFO' });
+    assert.equal(result.disposals[0].lotId, 'lot:higher');
+});
+
+test('infers the unit precision for explicit assets and refuses mixed inventories', () => {
+    const ethBuy = { id: 'eth', type: 'BUY', date: '2022-01-01', amount: '1', price: '100', asset: 'ETH' };
+    const result = run([ethBuy]);
+    assert.equal(result.options.asset, 'ETH');
+    assert.equal(result.summary.decimals, 18);
+    assert.throws(() => run([
+        ethBuy,
+        { id: 'btc', type: 'SELL', date: '2023-02-01', amount: '1', price: '200', asset: 'BTC' },
+    ]), /single asset/);
+});

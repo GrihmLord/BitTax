@@ -8,7 +8,7 @@
  */
 
 import { allocate } from './money.js';
-import { minBigInt } from './decimal.js';
+import { minBigInt, pow10 } from './decimal.js';
 
 export const COST_BASIS_METHODS = Object.freeze(['FIFO', 'LIFO', 'HIFO']);
 
@@ -42,17 +42,12 @@ export const createLot = (tx, grossCents) => ({
     label: '',
 });
 
-/** Remaining cost basis per whole unit, used only to rank lots for HIFO. */
-const basisPerUnit = (lot) => {
-    if (lot.units === 0n) return 0n;
-    return allocate(lot.basisCents, 10n ** BigInt(lot.decimals), lot.units);
-};
-
 const COMPARATORS = Object.freeze({
     FIFO: (a, b) => a.acquiredAt - b.acquiredAt || a.sequence - b.sequence,
     LIFO: (a, b) => b.acquiredAt - a.acquiredAt || b.sequence - a.sequence,
     HIFO: (a, b) => {
-        const diff = basisPerUnit(b) - basisPerUnit(a);
+        const diff = b.basisCents * pow10(b.decimals) * a.units
+            - a.basisCents * pow10(a.decimals) * b.units;
         if (diff > 0n) return 1;
         if (diff < 0n) return -1;
         return a.acquiredAt - b.acquiredAt;

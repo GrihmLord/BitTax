@@ -71,7 +71,7 @@ const USD_FORMAT = new Intl.NumberFormat('en-US', {
 export const formatUSD = (cents) => {
     const negative = cents < 0n;
     const abs = negative ? -cents : cents;
-    const text = USD_FORMAT.format(Number(abs / 100n)).replace(/\.00$/, '');
+    const text = USD_FORMAT.format(abs / 100n).replace(/\.00$/, '');
     const fraction = (abs % 100n).toString().padStart(2, '0');
     return `${negative ? '-' : ''}${text}.${fraction}`;
 };

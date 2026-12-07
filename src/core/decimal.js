@@ -56,6 +56,7 @@ const splitDecimal = (text) => {
     const whole = parts[0] === '' ? '0' : parts[0];
     const fraction = parts.length === 2 ? parts[1] : '';
 
+    if (parts[0] === '' && fraction === '') throw new TypeError(`Malformed decimal: ${text}`);
     if (!DIGITS.test(whole)) throw new TypeError(`Malformed decimal: ${text}`);
     if (fraction !== '' && !DIGITS.test(fraction)) throw new TypeError(`Malformed decimal: ${text}`);
 

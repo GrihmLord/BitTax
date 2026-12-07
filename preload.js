@@ -15,6 +15,8 @@ const CHANNELS = Object.freeze({
     VAULT_LOAD: 'bittax:vault:load',
     VAULT_SAVE: 'bittax:vault:save',
     VAULT_CLEAR: 'bittax:vault:clear',
+    VAULT_BACKUP: 'bittax:vault:backup',
+    VAULT_RESTORE: 'bittax:vault:restore',
     EXPORT_CSV: 'bittax:export:csv',
     DERIVE_STATUS: 'bittax:derive:status',
     DERIVE_ADDRESSES: 'bittax:derive:addresses',
@@ -38,6 +40,8 @@ const api = Object.freeze({
         load: () => ipcRenderer.invoke(CHANNELS.VAULT_LOAD),
         save: (payload) => ipcRenderer.invoke(CHANNELS.VAULT_SAVE, toPlain(payload)),
         clear: () => ipcRenderer.invoke(CHANNELS.VAULT_CLEAR),
+        backup: () => ipcRenderer.invoke(CHANNELS.VAULT_BACKUP),
+        restore: () => ipcRenderer.invoke(CHANNELS.VAULT_RESTORE),
     }),
 
     /**

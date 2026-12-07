@@ -9,8 +9,17 @@ import { parseUnits } from './decimal.js';
 import { parsePrice, parseUSD } from './money.js';
 
 export const TX_TYPES = Object.freeze(['BUY', 'SELL']);
+export const MAX_HISTORY_ROWS = 10_000;
 
-const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}(?=$|[Tt ])/;
+
+const checkCalendarDate = (date) => {
+    const midnight = new Date(`${date}T00:00:00.000Z`);
+    if (Number.isNaN(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== date) {
+        throw new RangeError(`Date does not exist: ${date}`);
+    }
+    return midnight.getTime();
+};
 
 /**
  * Parses a calendar date or full ISO timestamp into epoch milliseconds.
@@ -26,21 +35,17 @@ export const parseDate = (value) => {
         return value.getTime();
     }
     if (typeof value === 'number') {
-        if (!Number.isFinite(value)) throw new TypeError(`Invalid timestamp: ${value}`);
-        return value;
+        const ms = new Date(value).getTime();
+        if (Number.isNaN(ms)) throw new TypeError(`Invalid timestamp: ${value}`);
+        return ms;
     }
     if (typeof value !== 'string') throw new TypeError(`Unsupported date type: ${typeof value}`);
 
     const text = value.trim();
-    const match = ISO_DATE.exec(text);
+    const match = ISO_DATE_PREFIX.exec(text);
     if (match) {
-        const [, year, month, day] = match;
-        const ms = Date.UTC(Number(year), Number(month) - 1, Number(day));
-        const check = new Date(ms);
-        if (check.getUTCMonth() !== Number(month) - 1 || check.getUTCDate() !== Number(day)) {
-            throw new RangeError(`Date does not exist: ${text}`);
-        }
-        return ms;
+        const midnight = checkCalendarDate(match[0]);
+        if (match[0] === text) return midnight;
     }
 
     const ms = Date.parse(text);
@@ -49,7 +54,7 @@ export const parseDate = (value) => {
 };
 
 /** Renders epoch milliseconds back as a UTC calendar date. */
-export const toISODate = (ms) => new Date(ms).toISOString().slice(0, 10);
+export const toISODate = (ms) => new Date(ms).toISOString().split('T')[0];
 
 const requireField = (tx, field, index) => {
     if (tx[field] === undefined || tx[field] === null || tx[field] === '') {
@@ -65,7 +70,7 @@ const requireField = (tx, field, index) => {
  * @param {string} defaultAsset
  * @param {number} index - position in the source list, for error messages
  */
-const normaliseOne = (tx, defaultAsset, index) => {
+export const normaliseTransaction = (tx, defaultAsset, index = 0) => {
     if (!tx || typeof tx !== 'object') throw new TypeError(`Transaction #${index} is not an object`);
 
     const type = String(requireField(tx, 'type', index)).toUpperCase();
@@ -115,7 +120,7 @@ export const normaliseHistory = (history, defaultAsset) => {
 
     const seenIds = new Set();
     const normalised = history.map((tx, index) => {
-        const item = normaliseOne(tx, defaultAsset, index);
+        const item = normaliseTransaction(tx, defaultAsset, index);
         if (seenIds.has(item.id)) {
             throw new RangeError(`Duplicate transaction id "${item.id}" at #${index}. Ids must be unique.`);
         }

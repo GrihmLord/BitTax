@@ -1,65 +1,96 @@
-/**
- * importCsv.js
- * Imports a trade history from a CSV export.
- *
- * Until now the tool could only ever audit its own built-in sample data: there
- * was no path for a real history to enter it at all. Wallets and exchanges all
- * export CSV, so this is the route that makes the audit usable on real
- * holdings without the app needing network access.
- *
- * Parsing is deliberately strict about values and forgiving about layout:
- * column names are matched against known aliases, and a row that cannot be
- * understood is reported with its line number rather than silently dropped.
- */
-
 import { SUPPORTED_ASSETS, isSupportedAsset } from './assets.js';
+import { MAX_HISTORY_ROWS, normaliseTransaction } from './transactions.js';
 
+export const MAX_CSV_IMPORT_BYTES = 8 * 1024 * 1024;
+export { MAX_HISTORY_ROWS };
+
+const MAX_TRANSACTION_ID_LENGTH = 256;
+const MAX_VALUE_LENGTH = 64;
 const QUOTE = '"';
+const CSV_MODE = Object.freeze({ FIELD: 'field', QUOTED: 'quoted', CLOSED: 'closed' });
 
-/**
- * RFC 4180 parser. Handles quoted fields, escaped quotes, embedded newlines,
- * and both CRLF and LF line endings.
- *
- * @param {string} text
- * @returns {Array<Array<string>>}
- */
-export const parseCsv = (text) => {
-    const rows = [];
-    let row = [];
-    let field = '';
-    let inQuotes = false;
-    let index = 0;
-
-    const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-
-    const endField = () => { row.push(field); field = ''; };
-    const endRow = () => { endField(); rows.push(row); row = []; };
-
-    while (index < source.length) {
-        const char = source[index];
-
-        if (inQuotes) {
-            if (char === QUOTE) {
-                if (source[index + 1] === QUOTE) { field += QUOTE; index += 2; continue; }
-                inQuotes = false; index += 1; continue;
-            }
-            field += char; index += 1; continue;
-        }
-
-        if (char === QUOTE && field === '') { inQuotes = true; index += 1; continue; }
-        if (char === ',') { endField(); index += 1; continue; }
-        if (char === '\r') { index += 1; continue; }
-        if (char === '\n') { endRow(); index += 1; continue; }
-
-        field += char;
-        index += 1;
-    }
-
-    if (field !== '' || row.length > 0) endRow();
-    return rows.filter((entry) => entry.some((value) => value.trim() !== ''));
+const lineBreakWidth = (char, next) => {
+    if (char === '\r') return next === '\n' ? 2 : 1;
+    return char === '\n' ? 1 : 0;
 };
 
-/** Column aliases, lowercased and stripped of non-alphanumerics before matching. */
+const finishField = (state) => {
+    state.fields.push(state.field);
+    state.field = '';
+    state.mode = CSV_MODE.FIELD;
+};
+
+const finishRecord = (state) => {
+    finishField(state);
+    if (state.fields.some((field) => field.trim() !== '')) {
+        if (state.records.length > state.maxRows) {
+            throw new RangeError(`The file holds more than ${state.maxRows} rows`);
+        }
+        state.records.push({ fields: state.fields, line: state.recordLine });
+    }
+    state.fields = [];
+};
+
+const readQuoted = (state, char, next, breakWidth) => {
+    if (char === QUOTE && next === QUOTE) {
+        state.field += QUOTE;
+        return 2;
+    }
+    if (char === QUOTE) {
+        state.mode = CSV_MODE.CLOSED;
+        return 1;
+    }
+    if (breakWidth) state.line += 1;
+    state.field += breakWidth === 2 ? char + next : char;
+    return breakWidth || 1;
+};
+
+const readCharacter = (state, char, next) => {
+    const breakWidth = lineBreakWidth(char, next);
+    if (state.mode === CSV_MODE.QUOTED) return readQuoted(state, char, next, breakWidth);
+    if (breakWidth) {
+        finishRecord(state);
+        state.line += 1;
+        state.recordLine = state.line;
+        return breakWidth;
+    }
+    if (char === ',') {
+        finishField(state);
+        return 1;
+    }
+    if (state.mode === CSV_MODE.CLOSED || (char === QUOTE && state.field !== '')) {
+        throw new Error(`Line ${state.line}: malformed CSV quoting`);
+    }
+    if (char === QUOTE) state.mode = CSV_MODE.QUOTED;
+    else state.field += char;
+    return 1;
+};
+
+const readRecords = (text, maxRows) => {
+    if (typeof text !== 'string') throw new TypeError('CSV contents must be text');
+    const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+    const state = {
+        records: [],
+        fields: [],
+        field: '',
+        mode: CSV_MODE.FIELD,
+        line: 1,
+        recordLine: 1,
+        maxRows,
+    };
+    let index = 0;
+    while (index < source.length) {
+        index += readCharacter(state, source[index], source[index + 1]);
+    }
+    if (state.mode === CSV_MODE.QUOTED) {
+        throw new Error(`Line ${state.recordLine}: unterminated CSV quoted field`);
+    }
+    finishRecord(state);
+    return state.records;
+};
+
+export const parseCsv = (text) => readRecords(text, Infinity).map(({ fields }) => fields);
+
 const COLUMN_ALIASES = Object.freeze({
     date: ['date', 'timestamp', 'time', 'datetime', 'dateacquired', 'datesold', 'tradedate', 'executedat'],
     type: ['type', 'side', 'action', 'transactiontype', 'operation', 'direction'],
@@ -72,22 +103,21 @@ const COLUMN_ALIASES = Object.freeze({
 
 const BUY_WORDS = new Set(['buy', 'bought', 'purchase', 'acquire', 'acquired', 'receive', 'received', 'deposit', 'in', 'credit']);
 const SELL_WORDS = new Set(['sell', 'sold', 'sale', 'dispose', 'disposed', 'send', 'sent', 'withdraw', 'withdrawal', 'out', 'debit']);
+const NUMBER_FORMAT = /^([+-]?\s*\$?|\$\s*[+-]?)\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)$/;
 
 const canonical = (header) => String(header || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-/**
- * Maps the header row onto our field names.
- *
- * @param {Array<string>} headers
- * @returns {{map: Object<string,number>, missing: Array<string>}}
- */
 export const mapColumns = (headers) => {
     const normalised = headers.map(canonical);
     const map = {};
 
     for (const [field, aliases] of Object.entries(COLUMN_ALIASES)) {
         const index = normalised.findIndex((header) => aliases.includes(header));
-        if (index !== -1) map[field] = index;
+        if (index < 0) continue;
+        if (normalised.some((header, next) => next > index && aliases.includes(header))) {
+            throw new Error(`More than one column matches ${field}`);
+        }
+        map[field] = index;
     }
 
     const missing = ['date', 'type', 'amount', 'price'].filter((field) => map[field] === undefined);
@@ -95,71 +125,114 @@ export const mapColumns = (headers) => {
 };
 
 const normaliseType = (raw) => {
-    const word = String(raw || '').toLowerCase().replace(/[^a-z]/g, '');
+    const word = raw.toLowerCase().replace(/[^a-z]/g, '');
     if (BUY_WORDS.has(word)) return 'BUY';
     if (SELL_WORDS.has(word)) return 'SELL';
     return null;
 };
 
-/** Strips currency symbols, thousands separators and parenthesised negatives. */
-const cleanNumber = (raw) => {
-    const text = String(raw || '').trim();
-    if (text === '') return '';
-    const negative = /^\(.*\)$/.test(text);
-    const stripped = text.replace(/[()]/g, '').replace(/[$£€\s,]/g, '');
-    return negative ? `-${stripped}` : stripped;
+const cleanNumber = (raw, field) => {
+    if (raw === '') throw new Error(`missing ${field}`);
+    const negative = raw.startsWith('(') && raw.endsWith(')');
+    const text = negative ? raw.slice(1, -1).trim() : raw;
+    const match = NUMBER_FORMAT.exec(text);
+    if (!match) throw new Error(`${field} must be a decimal number with valid thousands grouping`);
+    const [, prefix, digits] = match;
+    if (prefix.includes('$') && field === 'amount') throw new Error('amount must be a quantity');
+    const sign = prefix.replace(/[\s$]/g, '');
+    if (negative && sign) throw new Error(`${field} contains conflicting signs`);
+    return `${negative ? '-' : sign}${digits.replaceAll(',', '')}`;
 };
 
-/**
- * Converts one data row into a raw transaction for the gains engine.
- * Returns an error string instead of throwing so one bad row does not abort
- * the whole import.
- */
-const rowToTransaction = (row, map, lineNumber, defaultAsset) => {
-    const at = (field) => (map[field] === undefined ? '' : (row[map[field]] || '').trim());
+const fieldAt = (row, map, name) => row[map[name]]?.trim() || '';
 
-    const type = normaliseType(at('type'));
-    if (!type) return { error: `Line ${lineNumber}: unrecognised transaction type "${at('type')}"` };
+const checkLengths = (transaction) => {
+    if (transaction.id.length > MAX_TRANSACTION_ID_LENGTH) {
+        throw new RangeError(`transaction ID exceeds ${MAX_TRANSACTION_ID_LENGTH} characters`);
+    }
+    for (const field of ['date', 'amount', 'price', 'fee']) {
+        if (transaction[field].length > MAX_VALUE_LENGTH) {
+            throw new RangeError(`${field} exceeds ${MAX_VALUE_LENGTH} characters`);
+        }
+    }
+};
 
-    const amount = cleanNumber(at('amount'));
-    if (amount === '') return { error: `Line ${lineNumber}: missing amount` };
-
-    const price = cleanNumber(at('price'));
-    if (price === '') return { error: `Line ${lineNumber}: missing price` };
-
-    const asset = at('asset') ? at('asset').toUpperCase() : defaultAsset;
+const rowToTransaction = (row, map, line, defaultAsset) => {
+    const rawType = fieldAt(row, map, 'type');
+    const type = normaliseType(rawType);
+    if (!type) throw new Error(`unrecognised transaction type "${rawType}"`);
+    const asset = String(fieldAt(row, map, 'asset') || defaultAsset).toUpperCase();
     if (!isSupportedAsset(asset)) {
-        return { error: `Line ${lineNumber}: unsupported asset "${asset}". Supported: ${SUPPORTED_ASSETS.join(', ')}` };
+        throw new Error(`unsupported asset "${asset}". Supported: ${SUPPORTED_ASSETS.join(', ')}`);
     }
 
-    return {
-        transaction: {
-            id: at('id') || `import-${lineNumber}`,
-            type,
-            date: at('date'),
-            amount,
-            price,
-            fee: cleanNumber(at('fee')) || '0',
-            asset,
-        },
+    const rawFee = fieldAt(row, map, 'fee');
+    const transaction = {
+        id: fieldAt(row, map, 'id'),
+        type,
+        date: fieldAt(row, map, 'date'),
+        amount: cleanNumber(fieldAt(row, map, 'amount'), 'amount'),
+        price: cleanNumber(fieldAt(row, map, 'price'), 'price'),
+        fee: rawFee ? cleanNumber(rawFee, 'fee') : '0',
+        asset,
     };
+    checkLengths(transaction);
+    normaliseTransaction(transaction, asset, line);
+    return transaction;
 };
 
-/**
- * Imports a CSV export into transactions grouped by asset.
- *
- * @param {string} text - raw file contents
- * @param {{defaultAsset?: string, maxRows?: number}} [options]
- * @returns {{byAsset: Object<string,Array>, errors: Array<string>, imported: number, columns: object}}
- */
+const suffixedId = (id, line, attempt) => {
+    const suffix = attempt === 1 ? `#L${line}` : `#L${line}-${attempt}`;
+    return id.slice(0, MAX_TRANSACTION_ID_LENGTH - suffix.length) + suffix;
+};
+
+const uniqueId = (id, line, used, reserved) => {
+    const base = id || `import-${line}`;
+    if (!used.has(base) && (id || !reserved.has(base))) return base;
+
+    let attempt = 1;
+    let candidate = suffixedId(base, line, attempt);
+    while (used.has(candidate) || reserved.has(candidate)) {
+        attempt += 1;
+        candidate = suffixedId(base, line, attempt);
+    }
+    return candidate;
+};
+
+const readTransactions = (records, headers, map, defaultAsset) => {
+    const byAsset = {};
+    const errors = [];
+    const used = new Set();
+    const reserved = new Set(records.map(({ fields }) => fieldAt(fields, map, 'id')));
+    let imported = 0;
+
+    for (const { fields, line } of records) {
+        try {
+            if (fields.length > headers.length) throw new Error('more fields than the header');
+            const transaction = rowToTransaction(fields, map, line, defaultAsset);
+            transaction.id = uniqueId(transaction.id, line, used, reserved);
+            used.add(transaction.id);
+            (byAsset[transaction.asset] ??= []).push(transaction);
+            imported += 1;
+        } catch (error) {
+            errors.push(`Line ${line}: ${error.message}`);
+        }
+    }
+
+    return { byAsset, errors, imported };
+};
+
 export const importTransactions = (text, options = {}) => {
-    const { defaultAsset = 'BTC', maxRows = 100000 } = options;
-    const rows = parseCsv(text);
+    const { defaultAsset = 'BTC', maxRows = MAX_HISTORY_ROWS } = options;
+    if (typeof text !== 'string') throw new TypeError('CSV contents must be text');
+    if (text.length > MAX_CSV_IMPORT_BYTES || new TextEncoder().encode(text).length > MAX_CSV_IMPORT_BYTES) {
+        throw new RangeError(`The CSV exceeds ${MAX_CSV_IMPORT_BYTES / (1024 * 1024)} MiB`);
+    }
+    if (!Number.isInteger(maxRows) || maxRows < 0) throw new RangeError('Invalid CSV row limit');
 
-    if (rows.length === 0) throw new Error('The file is empty');
-    if (rows.length - 1 > maxRows) throw new Error(`The file holds more than ${maxRows} rows`);
-
-    const [headers, ...dataRows] = rows;
+    const [header, ...records] = readRecords(text, maxRows);
+    if (!header) throw new Error('The file is empty');
+    const headers = header.fields;
     const { map, missing } = mapColumns(headers);
     if (missing.length > 0) {
         throw new Error(
@@ -168,26 +241,5 @@ export const importTransactions = (text, options = {}) => {
         );
     }
 
-    const byAsset = {};
-    const errors = [];
-    const seenIds = new Set();
-    let imported = 0;
-
-    dataRows.forEach((row, index) => {
-        const lineNumber = index + 2;
-        const { transaction, error } = rowToTransaction(row, map, lineNumber, defaultAsset);
-        if (error) { errors.push(error); return; }
-
-        // Exchanges routinely repeat an order id across partial fills. The engine
-        // requires unique ids, so a collision is disambiguated by line rather
-        // than rejected — the original id stays visible in the suffix.
-        if (seenIds.has(transaction.id)) transaction.id = `${transaction.id}#L${lineNumber}`;
-        seenIds.add(transaction.id);
-
-        if (!byAsset[transaction.asset]) byAsset[transaction.asset] = [];
-        byAsset[transaction.asset].push(transaction);
-        imported += 1;
-    });
-
-    return { byAsset, errors, imported, columns: map };
+    return { ...readTransactions(records, headers, map, defaultAsset), columns: map };
 };

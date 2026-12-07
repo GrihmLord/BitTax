@@ -1,13 +1,3 @@
-/**
- * app.js
- * Renderer controller: reads the form, drives the audit core, renders results.
- *
- * It holds no calculation logic of its own. Every number on screen comes from
- * `src/core`, which is the same code the tests and the React Native screens
- * use, so the desktop app cannot drift away from the engine again.
- */
-
-import { calculateGains } from '../src/core/gains.js';
 import { buildForm8949Csv, buildAuditCsv } from '../src/core/csv.js';
 import { estimateTax } from '../src/core/tax.js';
 import { FILING_STATUS_LABELS, SUPPORTED_TAX_YEARS, getTaxYear } from '../src/core/taxTables.js';
@@ -16,20 +6,36 @@ import { COST_BASIS_METHODS } from '../src/core/lots.js';
 import { parsePrice, parseUSD, valueOf } from '../src/core/money.js';
 import { parseExtendedPublicKey, maskExtendedKey } from '../src/core/xpub.js';
 import { detectSecretMaterial } from '../src/core/secrets.js';
-import { importTransactions } from '../src/core/importCsv.js';
-import { DEMO_HISTORY, DEMO_MARK_PRICES, DEMO_KEY_PLACEHOLDER, isDemoKey } from './demoProfile.js';
+import { importTransactions, MAX_CSV_IMPORT_BYTES } from '../src/core/importCsv.js';
+import { auditHistories, disposalsForYear, gainsForYear, stageHistoryImport } from './workspaceAudit.js';
+import { DEMO_HISTORY, DEMO_MARK_PRICES, DEMO_KEY_PLACEHOLDER, isDemoKey } from './__tests__/fixtures/demoProfile.js';
 import { byId, setText, setHidden } from './dom.js';
 import {
-    createStore, addNotice, clearNotices, getLotState, setLotState, pruneEmptyAnnotations,
-    hydrate, persist, forgetEverything, bridge, NOTICE_LEVEL,
+    createStore, createWorkspaceStorage, addNotice, clearNotices, getLotState, setLotState, setTxNote,
+    pruneEmptyAnnotations, bridge, NOTICE_LEVEL, vaultMaintenance,
 } from './store.js';
 import {
     fillSelect, renderDisposals, renderDisposalSummary, renderLots, renderLotSummary,
-    renderDashboard, renderNotices, setStatus, showTab, setVaultBadge, setExportEnabled,
-    renderAddresses, setDeriveAvailability,
+    renderDashboard, renderNotices, setStatus, showTab, renderVaultStatus, setExportEnabled,
+    renderAddresses, setDeriveAvailability, wireTabs, pageOf, renderPager,
 } from './views.js';
 
-const store = createStore();
+const workspace = createStore();
+let store = workspace;
+let workspaceGeneration = 0;
+let addressRequest = 0;
+let workspaceKeyDraft = '';
+const pages = { disposal: 0, lot: 0 };
+
+const demoActive = () => store !== workspace;
+
+const refreshVaultStatus = () => {
+    renderVaultStatus(workspace.vault, { demo: demoActive(), api: bridge()?.vault });
+    byId('workspaceContent').inert = vaultMaintenance(workspace.vault);
+};
+
+const storage = createWorkspaceStorage(workspace, { onChange: refreshVaultStatus });
+const persistWorkspace = () => storage.save(store);
 
 /* --- helpers -------------------------------------------------------- */
 
@@ -37,7 +43,9 @@ const store = createStore();
 const optionalPrice = (raw) => {
     const text = String(raw || '').trim();
     if (text === '') return null;
-    return parsePrice(text);
+    const price = parsePrice(text);
+    if (price < 0n) throw new RangeError('Mark price must be zero or greater.');
+    return price;
 };
 
 const currentAsset = () => store.settings.asset;
@@ -53,7 +61,7 @@ const markPriceFor = (asset) => {
     const raw = store.markPrices[asset];
     if (raw === undefined || raw === null || raw === '') return null;
     try {
-        return parsePrice(raw);
+        return optionalPrice(raw);
     } catch {
         return null;
     }
@@ -69,57 +77,29 @@ const EMPTY_SUMMARY = Object.freeze({
 
 /* --- audit ---------------------------------------------------------- */
 
-/**
- * Screens the key field. A valid extended key is parsed and reported; spending
- * material is refused outright and never stored.
- *
- * @returns {boolean} whether it is safe to proceed
- */
-const screenKeyInput = () => {
-    const raw = byId('keyInput').value.trim();
+const rejectSecretKey = (raw) => {
     setHidden('secretBanner', true);
-    store.keyInfo = null;
-
-    if (raw === '' || isDemoKey(raw)) return true;
-
     const secret = detectSecretMaterial(raw);
-    if (secret) {
-        byId('keyInput').value = '';
-        setText('secretBannerText', secret.message);
-        setHidden('secretBanner', false);
-        addNotice(store, NOTICE_LEVEL.ERROR, secret.kind, secret.message);
-        setStatus('Input rejected — see the notice above.', 'error');
-        return false;
-    }
+    if (!secret) return false;
+    byId('keyInput').value = '';
+    setText('secretBannerText', secret.message);
+    setHidden('secretBanner', false);
+    addNotice(store, NOTICE_LEVEL.ERROR, secret.kind, secret.message);
+    setStatus('Input rejected. Review the notice above.', 'error');
+    return true;
+};
 
+const screenKeyInput = (raw) => {
+    if (rejectSecretKey(raw)) return false;
     try {
         store.keyInfo = parseExtendedPublicKey(raw);
         addNotice(store, NOTICE_LEVEL.INFO, 'KEY_ACCEPTED',
             `${maskExtendedKey(raw)} parsed as a ${store.keyInfo.label} key (${store.keyInfo.network}, BIP${store.keyInfo.purpose}).`);
+        return true;
     } catch (error) {
-        // A non-extended-key value is legitimate: the user may be auditing an
-        // imported history and pasted a plain address for their own reference.
-        addNotice(store, NOTICE_LEVEL.WARNING, 'KEY_NOT_PARSED',
-            `That value is not a valid extended public key (${error.message}). The audit will run on the imported history.`);
+        setStatus(`Check the extended public key. ${error.message}`, 'error');
+        return false;
     }
-    return true;
-};
-
-/** Runs the engine for one asset and stores the result. */
-const auditAsset = (asset) => {
-    const history = historyFor(asset);
-    if (history.length === 0) {
-        store.results[asset] = null;
-        return;
-    }
-
-    store.results[asset] = calculateGains(history, {
-        asset,
-        method: store.settings.method,
-        applyWashSale: store.settings.applyWashSale,
-        respectFrozen: store.settings.respectFrozen,
-        lotState: store.lotState,
-    });
 };
 
 /** Collects the per-asset holdings the dashboard needs. */
@@ -139,23 +119,17 @@ const collectHoldings = () => SUPPORTED_ASSETS
 
 /** Builds the federal estimate across every audited asset. */
 const buildTaxEstimate = () => {
-    const totals = SUPPORTED_ASSETS.reduce((acc, asset) => {
-        const result = store.results[asset];
-        if (!result) return acc;
-        return {
-            shortTermGainCents: acc.shortTermGainCents + result.summary.shortTermGainCents,
-            longTermGainCents: acc.longTermGainCents + result.summary.longTermGainCents,
-        };
-    }, { shortTermGainCents: 0n, longTermGainCents: 0n });
+    const totals = gainsForYear(store.results, store.settings.taxYear);
 
     try {
-        return estimateTax({
+        const estimate = estimateTax({
             ordinaryIncomeCents: store.settings.otherIncome ? parseUSD(store.settings.otherIncome) : 0n,
             shortTermGainCents: totals.shortTermGainCents,
             longTermGainCents: totals.longTermGainCents,
             filingStatus: store.settings.filingStatus,
             year: store.settings.taxYear,
         });
+        return { ...estimate, missingBasisCount: totals.missingBasisCount };
     } catch (error) {
         addNotice(store, NOTICE_LEVEL.WARNING, 'TAX_ESTIMATE_UNAVAILABLE', error.message);
         return null;
@@ -179,7 +153,20 @@ const noteTaxTableProvenance = (estimate) => {
         `The ${estimate.year} rate table (${estimate.source}) ships unverified. Confirm the brackets before filing.`);
 };
 
-/** Full render pass. Safe to call after any state change. */
+const renderResultTables = (disposals, lots, price) => {
+    const rows = byId('disposalScope').value === 'year'
+        ? disposalsForYear(disposals, store.settings.taxYear)
+        : disposals;
+    const disposalPage = pageOf(rows, pages.disposal);
+    const lotPage = pageOf(lots, pages.lot);
+    pages.disposal = disposalPage.index;
+    pages.lot = lotPage.index;
+    renderDisposals(disposalPage.items, store.txNotes, handleNote);
+    renderLots(lotPage.items, price, { onToggleFreeze: handleToggleFreeze, onLabel: handleLabel });
+    renderPager('disposal', disposalPage);
+    renderPager('lot', lotPage);
+};
+
 const render = () => {
     const asset = currentAsset();
     const result = store.results[asset];
@@ -189,48 +176,50 @@ const render = () => {
     const disposals = result ? result.disposals : [];
     const openLots = result ? result.openLots : [];
 
-    renderDisposals(disposals, store.txNotes, handleNote);
-    renderDisposalSummary(result ? result.summary : EMPTY_SUMMARY, result ? store.taxEstimate : null);
-    renderLots(openLots, price, { onToggleFreeze: handleToggleFreeze, onLabel: handleLabel });
+    renderResultTables(disposals, openLots, price);
+    setHidden('basisAlert', !disposals.some((disposal) => !disposal.acquiredDate));
+    renderDisposalSummary(result ? result.summary : EMPTY_SUMMARY, store.taxEstimate);
     renderLotSummary(openLots, price, decimals);
 
+    const hasHistory = SUPPORTED_ASSETS.some((symbol) => historyFor(symbol).length);
+    setHidden('overviewEmpty', hasHistory);
+    setHidden('overviewResults', !hasHistory);
     renderDashboard(collectHoldings());
     renderNotices(store.notices);
-    setExportEnabled(Boolean(result && result.disposals.length > 0));
+    setExportEnabled(disposals.length > 0, disposalsForYear(disposals, store.settings.taxYear).length > 0);
 };
 
-/** The main action: screen input, run every asset, estimate tax, render. */
-const runAudit = () => {
-    clearNotices(store, (notice) => notice.code !== 'IMPORT_ERROR');
-    if (!screenKeyInput()) { render(); return; }
-
-    const audited = SUPPORTED_ASSETS.filter((asset) => historyFor(asset).length > 0);
-    if (audited.length === 0) {
-        setStatus('No transaction history loaded. Import a CSV, or load the demo profile.', 'error');
-        render();
-        return;
-    }
-
-    try {
-        // Every supported asset is re-audited, not just the ones with history:
-        // an asset whose history was replaced by a new import must have its
-        // previous result cleared, or the dashboard keeps showing holdings that
-        // nothing backs any more.
-        for (const asset of SUPPORTED_ASSETS) auditAsset(asset);
-    } catch (error) {
-        addNotice(store, NOTICE_LEVEL.ERROR, 'AUDIT_FAILED', error.message);
-        setStatus(`Audit failed: ${error.message}`, 'error');
-        render();
-        return;
-    }
-
+const renderAudit = () => {
+    clearNotices(store, (notice) => !notice.code.startsWith('IMPORT_') && !['KEY_ACCEPTED', 'KEY_NOT_PARSED', 'DERIVATION_UNAVAILABLE'].includes(notice.code));
     surfaceEngineWarnings();
     store.taxEstimate = buildTaxEstimate();
     noteTaxTableProvenance(store.taxEstimate);
-
     pruneEmptyAnnotations(store);
     render();
+};
+
+const runAudit = () => {
+    const audited = SUPPORTED_ASSETS.filter((asset) => historyFor(asset).length > 0);
+    if (audited.length === 0) {
+        setStatus('Import a transaction history CSV to run an audit.', 'error');
+        render();
+        return false;
+    }
+
+    try {
+        store.results = auditHistories(store.histories, store.settings, store.lotState);
+    } catch (error) {
+        store.results = {};
+        store.taxEstimate = null;
+        addNotice(store, NOTICE_LEVEL.ERROR, 'AUDIT_FAILED', error.message);
+        setStatus(`Audit failed: ${error.message}`, 'error');
+        render();
+        return false;
+    }
+
+    renderAudit();
     setStatus(`Audited ${audited.join(' and ')} · ${store.settings.method} · ${describeWashSetting()}.`, 'ok');
+    return true;
 };
 
 const describeWashSetting = () => (store.settings.applyWashSale ? 'wash sale rule applied' : 'wash sale rule off');
@@ -239,14 +228,14 @@ const describeWashSetting = () => (store.settings.applyWashSale ? 'wash sale rul
 
 function handleNote(txId, note) {
     if ((store.txNotes[txId] || '') === note) return;
-    store.txNotes[txId] = note;
-    persist(store);
+    setTxNote(store, txId, note);
+    persistWorkspace();
 }
 
 function handleLabel(lotId, label) {
     if (getLotState(store, lotId).label === label) return;
     setLotState(store, lotId, { label });
-    persist(store);
+    persistWorkspace();
 }
 
 /**
@@ -256,43 +245,70 @@ function handleLabel(lotId, label) {
  */
 function handleToggleFreeze(lotId) {
     setLotState(store, lotId, { frozen: !getLotState(store, lotId).frozen });
-    persist(store);
+    persistWorkspace();
     runAudit();
     showTab('utxo');
+    const replacement = [...byId('utxoBody').querySelectorAll('[data-lot]')].find((button) => button.dataset.lot === lotId);
+    replacement?.focus({ preventScroll: true });
 }
+
+const resetPages = () => { pages.disposal = 0; pages.lot = 0; };
 
 /* --- import / export ------------------------------------------------ */
 
+const showImportErrors = (errors) => {
+    clearNotices(store, (notice) => notice.code.startsWith('IMPORT_'));
+    for (const error of errors.slice(0, 20)) addNotice(store, NOTICE_LEVEL.WARNING, 'IMPORT_ERROR', error);
+    if (errors.length > 20) {
+        addNotice(store, NOTICE_LEVEL.WARNING, 'IMPORT_ERROR', `${errors.length - 20} more rows were skipped.`);
+    }
+};
+
+const confirmHistoryReplacement = (assets, errors) => {
+    const replacing = assets.filter((asset) => workspace.histories[asset]?.length);
+    if (!replacing.length) return true;
+    const skipped = errors.length ? ` The import will skip ${errors.length} invalid rows.` : '';
+    return window.confirm(`Replace the saved ${replacing.join(' and ')} history with this CSV?${skipped}`);
+};
+
+const commitImport = ({ byAsset, errors, imported }) => {
+    if (!imported) {
+        showImportErrors(errors);
+        setStatus('Nothing imported. See rejected rows in Notices.', 'error');
+        render();
+        return;
+    }
+
+    const assets = Object.keys(byAsset);
+    const candidate = stageHistoryImport(workspace, byAsset);
+    if (!confirmHistoryReplacement(assets, errors)) {
+        showImportErrors(errors);
+        setStatus('Import cancelled.');
+        render();
+        return;
+    }
+
+    leaveDemoProfile();
+    Object.assign(store, candidate);
+    resetPages();
+    showImportErrors(errors);
+    renderAudit();
+    persistWorkspace();
+    const skipped = errors.length ? ` Skipped ${errors.length} invalid rows. See Notices.` : '';
+    setStatus(`Imported ${imported} transactions for ${assets.join(' and ')}.${skipped}`, errors.length ? 'warning' : 'ok');
+};
+
 const handleImport = async (file) => {
     if (!file) return;
-
+    const generation = ++workspaceGeneration;
+    const asset = currentAsset();
     try {
-        const text = await file.text();
-        const { byAsset, errors, imported } = importTransactions(text, { defaultAsset: currentAsset() });
-
-        clearNotices(store, (notice) => notice.code === 'IMPORT_ERROR');
-        for (const message of errors.slice(0, 20)) addNotice(store, NOTICE_LEVEL.WARNING, 'IMPORT_ERROR', message);
-        if (errors.length > 20) {
-            addNotice(store, NOTICE_LEVEL.WARNING, 'IMPORT_ERROR', `…and ${errors.length - 20} more rows were skipped.`);
-        }
-
-        if (imported === 0) {
-            setStatus('Nothing imported — every row was rejected. See notices.', 'error');
-            render();
-            return;
-        }
-
-        store.histories = byAsset;
-        store.demoLoaded = false;
-        store.addresses = [];
-        renderAddresses([]);
-        setHidden('demoBanner', true);
-        // Saved encrypted so the history survives closing the app; a tax tool
-        // that forgets everything on exit is one people re-import into yearly.
-        persist(store);
-        setStatus(`Imported ${imported} transaction${imported === 1 ? '' : 's'} across ${Object.keys(byAsset).join(', ')}.`, 'ok');
-        runAudit();
+        if (file.size > MAX_CSV_IMPORT_BYTES) throw new RangeError('The CSV exceeds the import size limit.');
+        const content = await file.text();
+        if (generation !== workspaceGeneration) return;
+        commitImport(importTransactions(content, { defaultAsset: asset }));
     } catch (error) {
+        if (generation !== workspaceGeneration) return;
         addNotice(store, NOTICE_LEVEL.ERROR, 'IMPORT_FAILED', error.message);
         setStatus(`Import failed: ${error.message}`, 'error');
         render();
@@ -303,13 +319,16 @@ const handleExport = async (kind) => {
     const result = store.results[currentAsset()];
     if (!result || result.disposals.length === 0) return;
 
-    const content = kind === '8949'
-        ? buildForm8949Csv(result.disposals)
-        : buildAuditCsv(result.disposals, { labels: labelMap(), notes: store.txNotes });
+    const isFilingExport = kind === '8949';
+    const disposals = isFilingExport ? disposalsForYear(result.disposals, store.settings.taxYear) : result.disposals;
+    if (!disposals.length) return;
+    const content = isFilingExport
+        ? buildForm8949Csv(disposals)
+        : buildAuditCsv(disposals, { labels: labelMap(), notes: store.txNotes });
 
-    const filename = kind === '8949'
-        ? `bittax_${currentAsset().toLowerCase()}_8949.csv`
-        : `bittax_${currentAsset().toLowerCase()}_working_paper.csv`;
+    const prefix = demoActive() ? 'bittax_demo' : 'bittax';
+    const suffix = isFilingExport ? `${store.settings.taxYear}_8949` : 'working_paper';
+    const filename = `${prefix}_${currentAsset().toLowerCase()}_${suffix}.csv`;
 
     const api = bridge();
     if (!api) {
@@ -361,14 +380,20 @@ const handleDerive = async () => {
         setStatus('Enter a real extended public key to derive addresses.', 'error');
         return;
     }
+    if (!screenKeyInput(extendedKey)) { renderNotices(store.notices); return; }
 
+    const request = ++addressRequest;
+    const generation = workspaceGeneration;
+    store.addresses = [];
+    renderAddresses([]);
     setStatus('Deriving…');
     const result = await api.derive.addresses({
         extendedKey,
         chain: Number(byId('deriveChainSelect').value) === 1 ? 1 : 0,
         start: readIndex('deriveStartInput', 0),
         count: readIndex('deriveCountInput', 20),
-    });
+    }).catch((error) => ({ ok: false, error: error.message }));
+    if (generation !== workspaceGeneration || request !== addressRequest) return;
 
     if (!result.ok) {
         addNotice(store, NOTICE_LEVEL.ERROR, result.name || 'DERIVE_FAILED', result.error);
@@ -380,6 +405,7 @@ const handleDerive = async () => {
 
     store.addresses = result.addresses;
     renderAddresses(result.addresses);
+    renderNotices(store.notices);
     setStatus(
         `Derived ${result.addresses.length} ${result.key.script} address${result.addresses.length === 1 ? '' : 'es'} `
         + `on the ${result.chain === 1 ? 'change' : 'receive'} chain.`,
@@ -409,19 +435,42 @@ const checkDerivation = async () => {
 
 /* --- demo ----------------------------------------------------------- */
 
+const showWorkspace = (next, key = '') => {
+    workspaceGeneration++;
+    store = next;
+    resetPages();
+    populateSelects();
+    applySettingsToForm();
+    byId('keyInput').value = key;
+    renderAddresses(store.addresses);
+    setHidden('secretBanner', true);
+    setHidden('demoBanner', !demoActive());
+    setHidden('demoButton', demoActive());
+    setHidden('demoEmptyButton', demoActive());
+    refreshVaultStatus();
+};
+
+const leaveDemoProfile = () => {
+    if (!demoActive()) return;
+    showWorkspace(workspace, workspaceKeyDraft);
+    workspaceKeyDraft = '';
+};
+
 const loadDemoProfile = () => {
-    store.histories = { BTC: [...DEMO_HISTORY.BTC], ETH: [...DEMO_HISTORY.ETH] };
-    store.markPrices = { ...DEMO_MARK_PRICES };
-    store.demoLoaded = true;
-    store.addresses = [];
-    renderAddresses([]);
-
-    byId('keyInput').value = DEMO_KEY_PLACEHOLDER;
-    byId('markPriceInput').value = DEMO_MARK_PRICES[currentAsset()] || '';
-    setHidden('demoBanner', false);
-
+    if (demoActive()) return;
+    const key = byId('keyInput').value;
+    workspaceKeyDraft = detectSecretMaterial(key.trim()) ? '' : key;
+    showWorkspace(createStore({ histories: DEMO_HISTORY, markPrices: DEMO_MARK_PRICES }), DEMO_KEY_PLACEHOLDER);
     runAudit();
     showTab('dashboard');
+    byId('viewHeading').focus({ preventScroll: true });
+};
+
+const exitDemoProfile = () => {
+    leaveDemoProfile();
+    render();
+    setStatus('Returned to your workspace.');
+    byId('viewHeading').focus({ preventScroll: true });
 };
 
 /* --- wiring --------------------------------------------------------- */
@@ -445,16 +494,26 @@ const applySettingsToForm = () => {
 /** A setting changed: record it, save it, and re-run if results already exist. */
 const onSettingChanged = (patch, { rerun = true } = {}) => {
     Object.assign(store.settings, patch);
-    persist(store);
-    if (rerun && Object.keys(store.results).length > 0) runAudit();
-    else render();
+    persistWorkspace();
+    if (!Object.keys(store.results).length) { render(); return; }
+    if (rerun) { runAudit(); return; }
+    clearNotices(store, (notice) => notice.code === 'TAX_ESTIMATE_UNAVAILABLE' || notice.code === 'TAX_TABLE_UNVERIFIED');
+    store.taxEstimate = buildTaxEstimate();
+    noteTaxTableProvenance(store.taxEstimate);
+    render();
 };
 
-const wireEvents = () => {
+const wireWorkspaceEvents = () => {
     byId('auditButton').addEventListener('click', runAudit);
     byId('demoButton').addEventListener('click', loadDemoProfile);
+    byId('demoEmptyButton').addEventListener('click', loadDemoProfile);
+    byId('exitDemoButton').addEventListener('click', exitDemoProfile);
+    byId('retrySaveButton').addEventListener('click', persistWorkspace);
+    byId('forgetButton').addEventListener('click', handleForget);
+    byId('backupButton').addEventListener('click', handleBackup);
+    byId('restoreButton').addEventListener('click', handleRestore);
 
-    byId('importButton').addEventListener('click', () => byId('importInput').click());
+    for (const id of ['importButton', 'importEmptyButton']) byId(id).addEventListener('click', () => byId('importInput').click());
     byId('importInput').addEventListener('change', (event) => {
         handleImport(event.target.files[0]);
         event.target.value = '';
@@ -462,64 +521,119 @@ const wireEvents = () => {
 
     byId('export8949Button').addEventListener('click', () => handleExport('8949'));
     byId('exportAuditButton').addEventListener('click', () => handleExport('audit'));
+};
 
+const wireSettingsEvents = () => {
     byId('assetSelect').addEventListener('change', (event) => {
-        store.settings.asset = event.target.value;
         byId('markPriceInput').value = store.markPrices[event.target.value] || '';
-        onSettingChanged({});
+        resetPages();
+        onSettingChanged({ asset: event.target.value }, { rerun: false });
     });
 
     byId('methodSelect').addEventListener('change', (event) => onSettingChanged({ method: event.target.value }));
-    byId('taxYearSelect').addEventListener('change', (event) => onSettingChanged({ taxYear: Number(event.target.value) }));
-    byId('filingStatusSelect').addEventListener('change', (event) => onSettingChanged({ filingStatus: event.target.value }));
+    byId('taxYearSelect').addEventListener('change', (event) => {
+        pages.disposal = 0;
+        onSettingChanged({ taxYear: Number(event.target.value) }, { rerun: false });
+    });
+    byId('filingStatusSelect').addEventListener('change', (event) => onSettingChanged({ filingStatus: event.target.value }, { rerun: false }));
     byId('washSaleToggle').addEventListener('change', (event) => onSettingChanged({ applyWashSale: event.target.checked }));
     byId('respectFrozenToggle').addEventListener('change', (event) => onSettingChanged({ respectFrozen: event.target.checked }));
 
-    byId('otherIncomeInput').addEventListener('change', (event) => onSettingChanged({ otherIncome: event.target.value.trim() }));
+    byId('otherIncomeInput').addEventListener('change', onOtherIncomeChanged);
     byId('markPriceInput').addEventListener('change', (event) => onMarkPriceChanged(event.target.value.trim()));
+};
 
-    byId('forgetButton').addEventListener('click', handleForget);
+const wireTableControls = () => {
+    byId('disposalScope').addEventListener('change', () => { pages.disposal = 0; render(); });
+    for (const key of Object.keys(pages)) {
+        byId(`${key}Prev`).addEventListener('click', () => { pages[key]--; render(); });
+        byId(`${key}Next`).addEventListener('click', () => { pages[key]++; render(); });
+    }
+};
+
+const wireNavigationEvents = () => {
     byId('deriveButton').addEventListener('click', handleDerive);
 
     // Addresses belong to whichever key produced them; a new key invalidates them.
     byId('keyInput').addEventListener('input', () => {
-        if (store.addresses.length === 0) return;
+        addressRequest++;
+        store.keyInfo = null;
         store.addresses = [];
         renderAddresses([]);
+        if (rejectSecretKey(byId('keyInput').value.trim())) renderNotices(store.notices);
     });
 
-    byId('tabs').addEventListener('click', (event) => {
-        // `closest` rather than `event.target.dataset`: the Notices tab contains
-        // a count badge, and clicking the badge would otherwise do nothing.
-        const tab = event.target.closest?.('.tab');
-        if (tab && tab.dataset.view) showTab(tab.dataset.view);
-    });
+    wireTabs();
+    wireTableControls();
+};
+
+const onOtherIncomeChanged = (event) => {
+    const value = event.target.value.trim();
+    try {
+        if (value) parseUSD(value);
+    } catch (error) {
+        event.target.value = store.settings.otherIncome;
+        setStatus(`Other income rejected: ${error.message}`, 'error');
+        return;
+    }
+    onSettingChanged({ otherIncome: value }, { rerun: false });
 };
 
 const onMarkPriceChanged = (raw) => {
     try {
         optionalPrice(raw);
     } catch (error) {
+        byId('markPriceInput').value = store.markPrices[currentAsset()] || '';
         setStatus(`Mark price rejected: ${error.message}`, 'error');
         return;
     }
     store.markPrices[currentAsset()] = raw;
-    persist(store);
+    persistWorkspace();
     render();
 };
 
 const handleForget = async () => {
-    await forgetEverything(store);
-    clearNotices(store);
-    addNotice(store, NOTICE_LEVEL.INFO, 'VAULT_CLEARED',
-        'Everything saved on this machine was deleted: transaction history, labels, freezes and notes.');
+    if (demoActive() || vaultMaintenance(workspace.vault)) return;
+    if (!window.confirm('Clear the local workspace? This permanently deletes the saved history, settings, prices, notes and lot labels.')) return;
 
-    byId('keyInput').value = '';
-    byId('markPriceInput').value = '';
-    setHidden('demoBanner', true);
-    renderAddresses([]);
+    workspaceGeneration++;
+    const outcome = await storage.clear();
+    if (!outcome.ok) {
+        setStatus(`Could not clear the workspace: ${outcome.error}`, 'error');
+        return;
+    }
+
+    showWorkspace(workspace);
+    showTab('dashboard');
     render();
-    setStatus('Saved data cleared.', 'ok');
+    setStatus('Local workspace cleared.', 'ok');
+};
+
+const handleBackup = async () => {
+    if (demoActive()) return;
+    workspaceGeneration++;
+    const outcome = await storage.backup();
+    if (outcome.canceled) return;
+    byId('localDataMenu').open = false;
+    setStatus(outcome.ok ? 'Encrypted backup saved.' : `Backup failed. ${outcome.error}`, outcome.ok ? 'ok' : 'error');
+};
+
+const handleRestore = async () => {
+    if (demoActive()) return;
+    workspaceGeneration++;
+    const outcome = await storage.restore();
+    if (outcome.canceled) return;
+    byId('localDataMenu').open = false;
+    if (!outcome.ok) { setStatus(`Restore failed. ${outcome.error}`, 'error'); return; }
+    workspaceKeyDraft = '';
+    showWorkspace(workspace);
+    showTab('dashboard');
+    if (SUPPORTED_ASSETS.some((asset) => historyFor(asset).length)) {
+        if (!runAudit()) return;
+    } else {
+        render();
+    }
+    setStatus(outcome.warning || 'Encrypted workspace restored.', outcome.warning ? 'warning' : 'ok');
 };
 
 /* --- startup -------------------------------------------------------- */
@@ -553,12 +667,7 @@ const reportFatal = (error) => {
 };
 
 const start = async () => {
-    const outcome = await hydrate(store);
-    setVaultBadge(store.vault);
-
-    if (!outcome.ok && outcome.reason) {
-        addNotice(store, NOTICE_LEVEL.WARNING, 'VAULT_UNAVAILABLE', outcome.reason);
-    }
+    const outcome = await storage.hydrate();
 
     // A restored tax year must still exist in the shipped tables.
     try {
@@ -569,7 +678,9 @@ const start = async () => {
 
     populateSelects();
     applySettingsToForm();
-    wireEvents();
+    wireWorkspaceEvents();
+    wireSettingsEvents();
+    wireNavigationEvents();
     await showAppInfo();
     await checkDerivation();
 
@@ -577,15 +688,13 @@ const start = async () => {
     // the numbers rather than on an empty form.
     const restoredCount = outcome.transactionCount || 0;
     if (restoredCount > 0) {
-        runAudit();
+        if (!runAudit()) return;
         setStatus(`Restored ${restoredCount} saved transaction${restoredCount === 1 ? '' : 's'}.`, 'ok');
         return;
     }
 
     render();
-    setStatus(outcome.restored
-        ? 'Saved settings restored. Import a history, or load the demo profile to begin.'
-        : 'Import a transaction history CSV, or load the demo profile to begin.');
+    setStatus(outcome.restored ? 'Saved settings restored.' : '');
 };
 
 start().catch(reportFatal);

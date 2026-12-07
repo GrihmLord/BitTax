@@ -73,3 +73,10 @@ test('bigint comparison helpers', () => {
     assert.equal(absBigInt(-5n), 5n);
     assert.equal(absBigInt(5n), 5n);
 });
+
+test('requires a digit even when a sign or decimal point is present', () => {
+    for (const value of ['.', '+', '-', '+.', '-.']) {
+        assert.throws(() => parseUnits(value, 2), /Malformed decimal/);
+    }
+    assert.equal(parseUnits('0.', 2), 0n);
+});

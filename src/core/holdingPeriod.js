@@ -17,15 +17,7 @@ export const TERM = Object.freeze({ SHORT: 'SHORT', LONG: 'LONG' });
  */
 export const oneYearAnniversary = (acquiredAt) => {
     const acquired = new Date(acquiredAt);
-    return Date.UTC(
-        acquired.getUTCFullYear() + 1,
-        acquired.getUTCMonth(),
-        acquired.getUTCDate(),
-        acquired.getUTCHours(),
-        acquired.getUTCMinutes(),
-        acquired.getUTCSeconds(),
-        acquired.getUTCMilliseconds(),
-    );
+    return acquired.setUTCFullYear(acquired.getUTCFullYear() + 1);
 };
 
 /**

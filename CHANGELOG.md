@@ -2,6 +2,34 @@
 
 All notable changes to this project are documented here.
 
+## Unreleased — 2026-12-03
+
+### Added
+
+- Encrypted local backup and restore through native file dialogs, with validation before workspace replacement.
+- A loopback-only renderer preview, keyboard workspace navigation, and paginated disposal and tax-lot tables.
+- Source-pinned federal rate tables for 2024–2026 and a reporting research note covering filing boundaries.
+- Local save status, retry, and confirmed workspace clearing.
+- Regression checks for encrypted storage, workspace transitions, CSV validation and year-scoped reporting.
+
+### Changed
+
+- The desktop places import, audit settings, reports, and local data in their relevant workspace views.
+- The root README documents the workflow, CSV format, report scope, backup limits, and contributor checks.
+- The version 1 vault uses ordered, atomic operations and stays at the original location.
+- Demo data lives in an isolated workspace. A CSV replaces the history of the assets present in that file after confirmation.
+- The repo uses explicit JavaScript module boundaries and a repository-wide syntax check.
+
+### Fixed
+
+- Married filing separately now uses the $1,500 modeled capital loss cap.
+- Unmatched 8949-style CSV rows preserve known proceeds and leave term, acquisition date, basis, and gain blank.
+- Vault loading and recovery reject transaction histories that fail ledger validation.
+- An unreadable vault can no longer be overwritten as a side effect of editing.
+- CSV rows undergo the same validation as the ledger engine. Rejected rows remain visible.
+- Tax estimates and Form 8949 exports use the selected tax year.
+- HIFO ordering and sale allocation retain exact arithmetic, and portfolio ROI requires prices for every holding.
+
 ## [1.1.0] — 2026-08-22
 
 A remediation pass over the whole tool: the security posture of the desktop

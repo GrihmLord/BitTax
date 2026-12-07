@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   test:
-    name: audit engine
+    name: Offline application checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,20 +23,5 @@ jobs:
         with:
           node-version: 22
 
-      # The audit core and the Electron entry points have no runtime
-      # dependencies, so this job needs no install at all. That keeps the check
-      # guarding the money maths fast, and independent of whether the React
-      # Native toolchain happens to resolve today.
-      - name: Core and service tests
-        run: npm test
-
-      - name: Smoke verifiers
-        run: npm run verify
-
-      - name: Main process and preload parse
-        run: |
-          node --check main.js
-          node --check preload.js
-          node --check src/main/ipc.js
-          node --check src/main/vault.js
-          node --check src/main/derive.mjs
+      - name: Run the offline checks
+        run: npm run check

@@ -82,7 +82,12 @@ protocol.registerSchemesAsPrivileged([{
  * Returns null for anything outside them.
  */
 const resolveServablePath = (requestPath) => {
-    const decoded = decodeURIComponent(requestPath).replace(/^\/+/, '');
+    let decoded;
+    try {
+        decoded = decodeURIComponent(requestPath).replace(/^\/+/, '');
+    } catch {
+        return null;
+    }
     const candidate = path.resolve(PROJECT_ROOT, decoded);
 
     const permitted = SERVABLE_ROOTS.some(
@@ -96,7 +101,8 @@ const respond = (body, status, contentType) =>
 
 /** Serves the renderer and the audit core over `app://` with security headers attached. */
 const handleAppProtocol = async (request) => {
-    const { pathname } = new URL(request.url);
+    const { host, username, password, pathname } = new URL(request.url);
+    if (host !== APP_HOST || username || password) return respond('Forbidden', 403, 'text/plain; charset=utf-8');
     const filePath = resolveServablePath(pathname);
 
     if (!filePath) return respond('Forbidden', 403, 'text/plain; charset=utf-8');
@@ -125,7 +131,6 @@ const enforceOfflineSession = (targetSession) => {
             || details.url.startsWith('devtools://')
             || details.url.startsWith('blob:')
             || details.url.startsWith('data:');
-        if (!allowed) console.warn(`[bittax] blocked outbound request: ${details.url}`);
         callback({ cancel: !allowed });
     });
 
@@ -136,16 +141,10 @@ const enforceOfflineSession = (targetSession) => {
 /** Denies navigation away from the app and refuses to open new windows. */
 const lockDownNavigation = (contents) => {
     contents.on('will-navigate', (event, url) => {
-        if (!url.startsWith(`${APP_ORIGIN}/`)) {
-            event.preventDefault();
-            console.warn(`[bittax] blocked navigation to: ${url}`);
-        }
+        if (url !== ENTRY_URL) event.preventDefault();
     });
 
-    contents.setWindowOpenHandler(({ url }) => {
-        console.warn(`[bittax] blocked window.open to: ${url}`);
-        return { action: 'deny' };
-    });
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
     contents.on('will-attach-webview', (event) => event.preventDefault());
 };
@@ -154,7 +153,7 @@ const buildMenu = () => {
     const viewSubmenu = [{ role: 'reload' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }];
     // DevTools stay out of packaged builds: an opened console is the easiest
     // way to talk a user through pasting something harmful into their own app.
-    if (IS_DEV) viewSubmenu.push({ type: 'separator' }, { role: 'toggleDevTools' });
+    if (IS_DEV && !app.isPackaged) viewSubmenu.push({ type: 'separator' }, { role: 'toggleDevTools' });
 
     Menu.setApplicationMenu(Menu.buildFromTemplate([
         { label: 'File', submenu: [{ role: 'quit' }] },
@@ -170,7 +169,21 @@ const buildMenu = () => {
     ]));
 };
 
-const createWindow = () => {
+const protectPendingWrites = (emitter, eventName, resume, storage) => {
+    let waiting = false;
+    emitter.on(eventName, (event) => {
+        if (!storage.hasPending()) return;
+        event.preventDefault();
+        if (waiting) return;
+        waiting = true;
+        void storage.flush().then(() => {
+            waiting = false;
+            resume();
+        });
+    });
+};
+
+const createWindow = (storage) => {
     const win = new BrowserWindow({
         width: 1280,
         height: 860,
@@ -190,20 +203,24 @@ const createWindow = () => {
             allowRunningInsecureContent: false,
             experimentalFeatures: false,
             spellcheck: false,
-            devTools: IS_DEV,
+            devTools: IS_DEV && !app.isPackaged,
         },
     });
 
+    protectPendingWrites(win, 'close', () => { if (!win.isDestroyed()) win.close(); }, storage);
     win.once('ready-to-show', () => win.show());
     win.loadURL(ENTRY_URL);
     return win;
 };
 
-require('./src/main/ipc.js').registerIpcHandlers({ ipcMain, dialog, safeStorage, app, BrowserWindow });
-
 if (!app.requestSingleInstanceLock()) {
     app.quit();
 } else {
+    const storage = require('./src/main/ipc.js').registerIpcHandlers({
+        ipcMain, dialog, safeStorage, app, BrowserWindow, entryUrl: ENTRY_URL,
+    });
+    protectPendingWrites(app, 'before-quit', () => app.quit(), storage);
+
     app.on('second-instance', () => {
         const [existing] = BrowserWindow.getAllWindows();
         if (existing) {
@@ -220,10 +237,10 @@ if (!app.requestSingleInstanceLock()) {
         protocol.handle(APP_SCHEME, handleAppProtocol);
         enforceOfflineSession(session.defaultSession);
         buildMenu();
-        createWindow();
+        createWindow(storage);
 
         app.on('activate', () => {
-            if (BrowserWindow.getAllWindows().length === 0) createWindow();
+            if (BrowserWindow.getAllWindows().length === 0) createWindow(storage);
         });
     });
 

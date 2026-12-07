@@ -20,6 +20,7 @@ const CENTS_PER_DOLLAR = 100n;
 
 /** Annual cap on net capital losses deductible against ordinary income (26 U.S.C. 1211(b)). */
 export const CAPITAL_LOSS_DEDUCTION_LIMIT_CENTS = 300000n;
+const SEPARATE_CAPITAL_LOSS_DEDUCTION_LIMIT_CENTS = 150000n;
 
 const toCents = (dollars) => BigInt(dollars) * CENTS_PER_DOLLAR;
 
@@ -82,7 +83,7 @@ export const ordinaryIncomeTax = (taxableIncomeCents, filingStatus = FILING_STAT
  * Nets short and long term results together the way Schedule D does, and caps
  * the amount of a net loss that can offset ordinary income this year.
  */
-const netCapitalResult = (shortTermGainCents, longTermGainCents) => {
+const netCapitalResult = (shortTermGainCents, longTermGainCents, filingStatus) => {
     const total = shortTermGainCents + longTermGainCents;
     if (total >= 0n) {
         // A loss in one class offsets a gain in the other before rates apply.
@@ -91,7 +92,10 @@ const netCapitalResult = (shortTermGainCents, longTermGainCents) => {
         return { netShort, netLong, deductibleLossCents: 0n, carryforwardCents: 0n };
     }
 
-    const deductible = maxBigInt(total, -CAPITAL_LOSS_DEDUCTION_LIMIT_CENTS);
+    const lossLimitCents = filingStatus === FILING_STATUS.MARRIED_SEPARATE
+        ? SEPARATE_CAPITAL_LOSS_DEDUCTION_LIMIT_CENTS
+        : CAPITAL_LOSS_DEDUCTION_LIMIT_CENTS;
+    const deductible = maxBigInt(total, -lossLimitCents);
     return {
         netShort: 0n,
         netLong: 0n,
@@ -130,7 +134,9 @@ export const estimateTax = ({
     const ordinaryBrackets = resolveBrackets(table, 'ordinary', filingStatus);
     const longTermBrackets = resolveBrackets(table, 'longTerm', filingStatus);
 
-    const { netShort, netLong, deductibleLossCents, carryforwardCents } = netCapitalResult(shortTermGainCents, longTermGainCents);
+    const { netShort, netLong, deductibleLossCents, carryforwardCents } = netCapitalResult(
+        shortTermGainCents, longTermGainCents, filingStatus,
+    );
 
     const ordinaryBase = maxBigInt(ordinaryIncomeCents - deductibleLossCents, 0n) + netShort;
     const ordinary = taxSlice(ordinaryBase, 0n, ordinaryBrackets);

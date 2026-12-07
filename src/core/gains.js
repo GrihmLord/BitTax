@@ -46,8 +46,7 @@ const makeDisposal = ({ tx, lot, units, basisCents, proceedsCents, sequence }) =
 
 /**
  * Consumes inventory for one SELL, emitting a disposal per lot touched.
- * Proceeds are split across lots by quantity, with the final draw absorbing
- * the rounding remainder so the parts sum to the net proceeds exactly.
+ * Proceeds are split by rounding each cumulative share and taking the delta.
  */
 const disposeSell = (tx, lots, disposals, warnings, options) => {
     const grossCents = valueOf(tx.units, tx.decimals, tx.price);
@@ -62,8 +61,10 @@ const disposeSell = (tx, lots, disposals, warnings, options) => {
 
         const take = minBigInt(lot.units, unitsRemaining);
         const basisCents = drawFromLot(lot, take);
-        const isFinalDraw = take === unitsRemaining;
-        const proceedsCents = isFinalDraw ? proceedsRemaining : allocate(netProceedsCents, take, tx.units);
+        unitsRemaining -= take;
+        const nextRemaining = netProceedsCents - allocate(netProceedsCents, tx.units - unitsRemaining, tx.units);
+        const proceedsCents = proceedsRemaining - nextRemaining;
+        proceedsRemaining = nextRemaining;
 
         if (lot.frozen) {
             warnings.push({
@@ -75,24 +76,18 @@ const disposeSell = (tx, lots, disposals, warnings, options) => {
         }
 
         disposals.push(makeDisposal({ tx, lot, units: take, basisCents, proceedsCents, sequence: disposals.length }));
-        unitsRemaining -= take;
-        proceedsRemaining -= proceedsCents;
+
     }
 
     if (unitsRemaining > 0n) recordUncoveredDisposal(tx, unitsRemaining, proceedsRemaining, disposals, warnings);
 };
 
-/**
- * Handles a sale larger than the recorded inventory. The uncovered quantity is
- * reported at zero basis — the IRS default when basis cannot be substantiated —
- * rather than being silently dropped, which is what understated the old engine.
- */
 const recordUncoveredDisposal = (tx, unitsRemaining, proceedsRemaining, disposals, warnings) => {
     warnings.push({
         code: 'INSUFFICIENT_INVENTORY',
         txId: tx.id,
         message: `Sale ${tx.id} on ${tx.date} exceeds recorded holdings. `
-            + `The uncovered quantity is reported at zero cost basis; supply the missing acquisition to correct it.`,
+            + `Workspace totals use a provisional zero cost basis. Import the missing acquisition to resolve this row.`,
     });
     disposals.push(makeDisposal({
         tx,
@@ -142,6 +137,37 @@ const summarise = (disposals, openLots, decimals) => {
     };
 };
 
+const auditSettings = (options) => {
+    const asset = getAsset(options.asset || 'BTC');
+    const method = String(options.method || DEFAULTS.method).toUpperCase();
+    if (!isCostBasisMethod(method)) {
+        throw new RangeError(`Unknown cost basis method "${options.method}". Supported: ${COST_BASIS_METHODS.join(', ')}`);
+    }
+    return {
+        asset: asset.symbol,
+        method,
+        applyWashSale: options.applyWashSale ?? DEFAULTS.applyWashSale,
+        respectFrozen: options.respectFrozen ?? DEFAULTS.respectFrozen,
+    };
+};
+
+const auditAsset = (transactions, fallbackAsset) => {
+    const asset = getAsset(transactions[0]?.asset ?? fallbackAsset);
+    if (transactions.some((tx) => tx.asset !== asset.symbol)) {
+        throw new RangeError('A gains audit requires transactions for a single asset');
+    }
+    return asset;
+};
+
+const lotForBuy = (tx, lotState) => {
+    const lot = createLot(tx, valueOf(tx.units, tx.decimals, tx.price));
+    const state = lotState[lot.id];
+    if (!state) return lot;
+    lot.frozen = Boolean(state.frozen);
+    lot.label = typeof state.label === 'string' ? state.label : '';
+    return lot;
+};
+
 /**
  * Runs a full audit over a trade history.
  *
@@ -155,34 +181,18 @@ const summarise = (disposals, openLots, decimals) => {
  * @returns {{disposals:Array, openLots:Array, lots:Array, summary:object, warnings:Array, options:object}}
  */
 export const calculateGains = (history, options = {}) => {
-    const asset = getAsset(options.asset || 'BTC');
-    const method = String(options.method || DEFAULTS.method).toUpperCase();
-    if (!isCostBasisMethod(method)) {
-        throw new RangeError(`Unknown cost basis method "${options.method}". Supported: ${COST_BASIS_METHODS.join(', ')}`);
-    }
-
-    const settings = {
-        asset: asset.symbol,
-        method,
-        applyWashSale: options.applyWashSale ?? DEFAULTS.applyWashSale,
-        respectFrozen: options.respectFrozen ?? DEFAULTS.respectFrozen,
-    };
+    const settings = auditSettings(options);
     const lotState = options.lotState || {};
-
-    const transactions = normaliseHistory(history, asset.symbol);
+    const transactions = normaliseHistory(history, settings.asset);
+    const asset = auditAsset(transactions, settings.asset);
+    settings.asset = asset.symbol;
     const lots = [];
     const disposals = [];
     const warnings = [];
 
     for (const tx of transactions) {
         if (tx.type === 'BUY') {
-            const lot = createLot(tx, valueOf(tx.units, tx.decimals, tx.price));
-            const state = lotState[lot.id];
-            if (state) {
-                lot.frozen = Boolean(state.frozen);
-                lot.label = typeof state.label === 'string' ? state.label : '';
-            }
-            lots.push(lot);
+            lots.push(lotForBuy(tx, lotState));
         } else {
             disposeSell(tx, lots, disposals, warnings, settings);
         }

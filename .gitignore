@@ -55,6 +55,10 @@ bittax_*.csv
 *_8949.csv
 *_working_paper.csv
 vault.enc
+vault.enc.tmp
+vault.enc.*.tmp
+*.bittax-vault
+*.bittax-vault.*.tmp
 *.vault
 wallets/
 *.xpub

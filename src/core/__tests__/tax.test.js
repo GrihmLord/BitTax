@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { estimateTax, ordinaryIncomeTax, calculateTax, formatRateBp, CAPITAL_LOSS_DEDUCTION_LIMIT_CENTS } from '../tax.js';
-import { FILING_STATUS, SUPPORTED_TAX_YEARS, getTaxYear } from '../taxTables.js';
+import { DEFAULT_TAX_YEAR, FILING_STATUS, NIIT_RATE_BP, SUPPORTED_TAX_YEARS, getTaxYear } from '../taxTables.js';
 
 const usd = (dollars) => BigInt(Math.round(dollars * 100));
 
@@ -24,15 +24,54 @@ test('filing status changes the result', () => {
     assert.ok(head < single, 'head of household pays less at this income');
 });
 
-test('all four filing statuses are supported for every shipped year', () => {
-    for (const year of SUPPORTED_TAX_YEARS) {
-        const table = getTaxYear(year);
-        for (const status of Object.values(FILING_STATUS)) {
-            assert.ok(table.ordinary[status], `${year} ordinary ${status}`);
-            assert.ok(table.longTerm[status], `${year} long term ${status}`);
-        }
-    }
+const PUBLISHED_LIMITS = {
+    2024: {
+        single: [[11600, 47150, 100525, 191950, 243725, 609350], [47025, 518900]],
+        married_joint: [[23200, 94300, 201050, 383900, 487450, 731200], [94050, 583750]],
+        married_separate: [[11600, 47150, 100525, 191950, 243725, 365600], [47025, 291850]],
+        head_of_household: [[16550, 63100, 100500, 191950, 243700, 609350], [63000, 551350]],
+    },
+    2025: {
+        single: [[11925, 48475, 103350, 197300, 250525, 626350], [48350, 533400]],
+        married_joint: [[23850, 96950, 206700, 394600, 501050, 751600], [96700, 600050]],
+        married_separate: [[11925, 48475, 103350, 197300, 250525, 375800], [48350, 300000]],
+        head_of_household: [[17000, 64850, 103350, 197300, 250500, 626350], [64750, 566700]],
+    },
+    2026: {
+        single: [[12400, 50400, 105700, 201775, 256225, 640600], [49450, 545500]],
+        married_joint: [[24800, 100800, 211400, 403550, 512450, 768700], [98900, 613700]],
+        married_separate: [[12400, 50400, 105700, 201775, 256225, 384350], [49450, 306850]],
+        head_of_household: [[17700, 67450, 105700, 201750, 256200, 640600], [66200, 579600]],
+    },
+};
+
+const PUBLISHED_NIIT_THRESHOLDS = {
+    single: 200000,
+    married_joint: 250000,
+    married_separate: 125000,
+    head_of_household: 200000,
+};
+
+test('rate coverage includes 2026 and preserves the default year', () => {
+    assert.deepEqual(SUPPORTED_TAX_YEARS, [2024, 2025, 2026]);
+    assert.equal(DEFAULT_TAX_YEAR, 2024);
 });
+
+for (const [year, limits] of Object.entries(PUBLISHED_LIMITS)) {
+    test(`${year} brackets and NIIT thresholds match the IRS references`, () => {
+        const table = getTaxYear(Number(year));
+        for (const status of Object.values(FILING_STATUS)) {
+            const [ordinary, longTerm] = limits[status];
+            assert.deepEqual(table.ordinary[status].map((bracket) => bracket.upToDollars), [...ordinary, null], status);
+            assert.deepEqual(table.longTerm[status].map((bracket) => bracket.upToDollars), [...longTerm, null], status);
+            assert.deepEqual(table.ordinary[status].map((bracket) => bracket.rateBp), [1000, 1200, 2200, 2400, 3200, 3500, 3700], status);
+            assert.deepEqual(table.longTerm[status].map((bracket) => bracket.rateBp), [0, 1500, 2000], status);
+        }
+        assert.deepEqual(table.niitThresholdDollars, PUBLISHED_NIIT_THRESHOLDS);
+        assert.equal(NIIT_RATE_BP, 380);
+        assert.equal(table.verified, true);
+    });
+}
 
 /** The old UI multiplied every gain by a flat 22%, short or long, rich or poor. */
 test('long term gains inside the zero rate band are not taxed', () => {
@@ -92,6 +131,18 @@ test('a net capital loss is capped at the annual deduction and carried forward',
     assert.equal(result.ordinaryBaseCents, usd(47000));
 });
 
+test('married filing separately uses the lower capital loss limit', () => {
+    const input = { ordinaryIncomeCents: usd(50000), filingStatus: FILING_STATUS.MARRIED_SEPARATE, year: 2026 };
+    const capped = estimateTax({ ...input, shortTermGainCents: usd(-10000) });
+    assert.equal(capped.deductibleLossCents, usd(1500));
+    assert.equal(capped.carryforwardCents, usd(8500));
+    assert.equal(capped.ordinaryBaseCents, usd(48500));
+
+    const belowLimit = estimateTax({ ...input, shortTermGainCents: usd(-800) });
+    assert.equal(belowLimit.deductibleLossCents, usd(800));
+    assert.equal(belowLimit.carryforwardCents, 0n);
+});
+
 test('the net investment income surtax applies above its threshold', () => {
     const result = estimateTax({
         ordinaryIncomeCents: usd(250000),
@@ -114,7 +165,7 @@ test('the estimate reports its own provenance', () => {
 
     assert.equal(result.year, 2024);
     assert.match(result.source, /Rev\. Proc\./);
-    assert.equal(result.verified, false, 'shipped tables are explicitly unverified');
+    assert.equal(result.verified, true, 'verification applies to the rate table');
 });
 
 test('an unknown year is refused rather than silently substituted', () => {

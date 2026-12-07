@@ -90,6 +90,15 @@ test('a wash sale is reported with code W and a positive adjustment', () => {
     assert.equal(washRow.split(',')[7], '10000.00', 'the disallowed loss is the adjustment');
 });
 
+test('8949-style rows leave unverifiable term, basis and gain blank', () => {
+    const { disposals } = calculateGains([
+        { id: 'uncovered', type: 'SELL', date: '2026-06-15', amount: '1', price: '30000' },
+    ]);
+    const [, row] = noBom(buildForm8949Csv(disposals)).trim().split('\r\n');
+    assert.deepEqual(row.split(','), ['', '1 BTC', '', '2026-06-15', '30000.00', '', '', '', '']);
+    assert.match(buildAuditCsv(disposals), /,unmatched,BTC,/);
+});
+
 test('the wash sale column no longer emits raw booleans', () => {
     const { disposals } = auditFixture();
     const csv = buildAuditCsv(disposals);

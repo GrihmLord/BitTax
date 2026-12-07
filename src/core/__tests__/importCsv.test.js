@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseCsv, mapColumns, importTransactions } from '../importCsv.js';
+import { parseCsv, mapColumns, importTransactions, MAX_CSV_IMPORT_BYTES } from '../importCsv.js';
 import { calculateGains } from '../gains.js';
 
 test('parses quoted fields, escaped quotes and embedded newlines', () => {
@@ -121,4 +121,73 @@ test('imported rows feed the gains engine directly', () => {
     const { summary } = calculateGains(byAsset.BTC, { asset: 'BTC', applyWashSale: false });
 
     assert.equal(summary.netGainCents, 990000n);
+});
+
+test('rejects malformed quoting and ambiguous column aliases', () => {
+    assert.throws(() => parseCsv('a,b\n"1,2'), /Line 2: unterminated/);
+    assert.throws(() => parseCsv('a,b\n"1"2,3'), /Line 2: malformed/);
+    assert.throws(() => parseCsv('a,b\n1"2,3'), /Line 2: malformed/);
+    assert.throws(
+        () => importTransactions('date,timestamp,type,amount,price\n2024-01-01,2024-01-01,buy,1,100'),
+        /More than one column matches date/,
+    );
+});
+
+test('reports the physical record line after blank and multiline records', () => {
+    const result = importTransactions('date,type,amount,price,note\r\r2024-01-02,buy,1,10,"first\r\nsecond"\r2024-01-03,buy,bad,10,\r');
+    assert.equal(result.imported, 1);
+    assert.match(result.errors[0], /^Line 5: amount must be a decimal number/);
+});
+
+test('only imports transactions the gains engine can audit', () => {
+    const result = importTransactions([
+        'date,type,amount,price,fee',
+        '2024-01-01,buy,1,$10,',
+        '2024-02-31T10:00:00Z,buy,1,10,',
+        '2024-01-02,buy,0.000000001,10,',
+        '2024-01-03,buy,1,-10,',
+        '2024-01-04,buy,1,10,-1',
+        '2024-01-05,buy,1,€10,',
+        '2024-01-06,buy,"1,23",10,',
+        '2024-01-07,buy,$1,10,',
+        '2024-01-08,buy,1,10,,extra',
+    ].join('\n'), { defaultAsset: 'btc' });
+    assert.equal(result.imported, 1);
+    assert.equal(result.errors.length, 8);
+    assert.deepEqual(Object.keys(result.byAsset), ['BTC']);
+    assert.equal(calculateGains(result.byAsset.BTC).summary.openBasisCents, 1000n);
+});
+
+test('reserves source IDs before generating usable unique IDs', () => {
+    const result = importTransactions([
+        'date,type,amount,price,id',
+        '2024-01-01,buy,1,10,',
+        '2024-01-02,buy,1,10,import-2',
+        '2024-01-03,buy,1,10,a',
+        '2024-01-04,buy,1,10,a',
+        '2024-01-05,buy,1,10,a#L5',
+        '2024-01-06,buy,1,10,a#L5-2',
+    ].join('\n'));
+    assert.deepEqual(result.byAsset.BTC.map(({ id }) => id), ['import-2#L2', 'import-2', 'a', 'a#L5-3', 'a#L5', 'a#L5-2']);
+    assert.equal(calculateGains(result.byAsset.BTC).summary.openBasisCents, 6000n);
+});
+
+test('keeps generated fill IDs within the persistence limit', () => {
+    const longestId = 'a'.repeat(256);
+    const result = importTransactions([
+        'date,type,amount,price,id',
+        '2024-01-01,buy,1,10,' + longestId,
+        '2024-01-02,buy,1,10,' + longestId,
+        '2024-01-03,buy,1,10,' + longestId + 'a',
+    ].join('\n'));
+    assert.deepEqual(result.byAsset.BTC.map(({ id }) => id), [longestId, longestId.slice(0, 253) + '#L3']);
+    assert.match(result.errors[0], /^Line 4: transaction ID exceeds 256 characters/);
+});
+
+test('bounds CSV file size and record count before processing trades', () => {
+    assert.throws(() => importTransactions('é'.repeat(MAX_CSV_IMPORT_BYTES / 2 + 1)), /exceeds 8 MiB/);
+    assert.throws(
+        () => importTransactions('date,type,amount,price\n2024-01-01,buy,1,10', { maxRows: 0 }),
+        /holds more than 0 rows/,
+    );
 });

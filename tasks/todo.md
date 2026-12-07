@@ -1,5 +1,31 @@
 # BitTax — Gap / Stub / Leak Remediation
 
+## 2026-12-03 — Desktop workspace and product documentation
+
+- [x] Inspect the existing UI, vault, reporting engine and package. Run the baseline syntax and test gates.
+- [x] Add encrypted local backup and restore. Tests cover cancellation, invalid files, operation ordering, round-trip, and preserving the active vault after a failed restore.
+- [x] Rework the renderer into a navigable workspace. Verify keyboard navigation, empty and demo states, report controls, and storage actions.
+- [x] Correct the separate-filer loss cap, pin the federal tables to primary sources, and identify missing basis in the UI and exports.
+- [x] Rewrite the root README, record research and release history, and verify the repo.
+
+### Review
+
+The checkout passed 234 tests, nine smoke scenarios, repository-wide syntax validation, and `git diff --check`. The browser preview verified navigation and report filtering at desktop and narrow widths. The unpacked Windows build passed package inspection. Electron's standalone Windows version check failed and the isolated native smoke timed out, leaving native startup and the OS-keystore round trip unverified on this host.
+
+## 2026-12-03 — Offline workspace audit and cleanup
+
+- [x] Establish the baseline. Read the Electron, renderer, and core paths and run `npm run check`.
+- [x] Make the encrypted vault a reliable local workspace. Round-trip, version compatibility, write ordering, clear ordering, and failed writes are covered by main-process tests.
+- [x] Make persistence visible and isolate demo state. Renderer tests cover failed-save feedback, demo transitions, restore, and successful and failed clear.
+- [x] Protect imported ledger data and scope filing reports. Regression tests cover malformed and duplicate records, exact allocation, and multi-year history.
+- [x] Finish repository checks and documentation. The runner, package configuration, CI, README roadmap, changelog, and audit findings are updated.
+
+### Review
+
+The restored checkout passed `npm run check` with 216 tests and nine smoke scenarios. `git diff --check` passed. The isolated native Electron smoke run timed out, so the OS keystore and desktop window still need native verification.
+
+The findings and remaining product work are in [the offline workspace audit](../docs/offline-workspace-audit.md).
+
 Audit date: 2026-08-22. Branch: agent/a10-secret-scanning.
 
 ## Findings (all verified against the code, not assumed)

@@ -117,17 +117,22 @@ const describeProperty = (disposal) => `${formatUnits(disposal.units, disposal.d
  * @param {{bom?: boolean}} [options]
  */
 export const buildForm8949Csv = (disposals, options = {}) => {
-    const rows = disposals.map((disposal) => [
-        disposal.term === TERM.LONG ? 'Long' : 'Short',
-        describeProperty(disposal),
-        disposal.acquiredDate || 'Various',
-        disposal.soldDate,
-        usdToDecimalString(disposal.proceedsCents),
-        usdToDecimalString(disposal.basisCents),
-        adjustmentCodes(disposal),
-        disposal.disallowedLossCents > 0n ? usdToDecimalString(disposal.disallowedLossCents) : '',
-        usdToDecimalString(disposal.gainCents),
-    ]);
+    const rows = disposals.map((disposal) => {
+        const proceeds = usdToDecimalString(disposal.proceedsCents);
+        const description = describeProperty(disposal);
+        if (!disposal.acquiredDate) return ['', description, '', disposal.soldDate, proceeds, '', '', '', ''];
+        return [
+            disposal.term === TERM.LONG ? 'Long' : 'Short',
+            description,
+            disposal.acquiredDate,
+            disposal.soldDate,
+            proceeds,
+            usdToDecimalString(disposal.basisCents),
+            adjustmentCodes(disposal),
+            disposal.disallowedLossCents > 0n ? usdToDecimalString(disposal.disallowedLossCents) : '',
+            usdToDecimalString(disposal.gainCents),
+        ];
+    });
 
     return toCsv(FORM_8949_HEADERS, rows, options);
 };

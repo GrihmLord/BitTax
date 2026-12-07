@@ -1,323 +1,313 @@
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <!--
-      The authoritative Content-Security-Policy is set as a real response header
-      by the app:// protocol handler in main.js. This meta tag restates it so
-      the page is still constrained if it is ever opened outside that handler.
-    -->
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta http-equiv="Content-Security-Policy"
         content="default-src 'none'; script-src app://bittax; style-src app://bittax; img-src app://bittax data:; font-src app://bittax; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
-    <title>BitTax Cold Storage Audit</title>
+    <title>BitTax Audit</title>
     <link rel="stylesheet" href="./styles.css">
 </head>
-
 <body>
-    <div class="app">
-        <header class="masthead">
-            <div>
-                <h1>BitTax Cold Storage Audit</h1>
-                <p class="subtitle">Local-first capital gains auditing for self-custodied assets.</p>
+    <div class="app" id="workspaceContent">
+        <aside class="sidebar">
+            <div class="brand">
+                <span class="brand__mark" aria-hidden="true">B</span>
+                <div class="brand__details"><strong>BitTax</strong><span>Cold storage audit</span></div>
             </div>
-            <div class="badges">
-                <span class="badge badge--offline" id="offlineBadge" title="All outbound network requests are blocked at the session level.">Offline</span>
-                <span class="badge" id="vaultBadge">Vault: checking…</span>
-                <span class="badge" id="versionBadge"></span>
-            </div>
-        </header>
-
-        <div class="banner banner--demo is-hidden" id="demoBanner" aria-live="polite">
-            <strong>Demo profile loaded.</strong>
-            <span>
-                Every figure below comes from sample data, not from your wallet. Nothing is saved
-                while it is loaded — reopen BitTax to return to your own data.
-            </span>
-        </div>
-
-        <div class="banner banner--danger is-hidden" id="secretBanner" role="alert">
-            <strong>Stop.</strong>
-            <span id="secretBannerText"></span>
-        </div>
-
-        <section class="panel">
-            <div class="controls">
-                <label class="field">
-                    <span class="field__label">Asset</span>
-                    <select id="assetSelect"></select>
-                </label>
-
-                <label class="field field--grow">
-                    <span class="field__label">Extended public key or address</span>
-                    <input type="text" id="keyInput" spellcheck="false" autocomplete="off"
-                        placeholder="xpub… / ypub… / zpub…">
-                </label>
-
-                <label class="field">
-                    <span class="field__label">Mark price (USD)</span>
-                    <input type="text" id="markPriceInput" spellcheck="false" autocomplete="off" placeholder="e.g. 45000">
-                </label>
-
-                <label class="field">
-                    <span class="field__label">Cost basis</span>
-                    <select id="methodSelect"></select>
-                </label>
-
-                <button type="button" id="auditButton" class="button button--primary">Run audit</button>
-            </div>
-
-            <div class="controls controls--secondary">
-                <label class="field">
-                    <span class="field__label">Tax year</span>
-                    <select id="taxYearSelect"></select>
-                </label>
-
-                <label class="field">
-                    <span class="field__label">Filing status</span>
-                    <select id="filingStatusSelect"></select>
-                </label>
-
-                <label class="field">
-                    <span class="field__label">Other taxable income (USD)</span>
-                    <input type="text" id="otherIncomeInput" spellcheck="false" autocomplete="off" placeholder="0">
-                </label>
-
-                <label class="toggle">
-                    <input type="checkbox" id="washSaleToggle">
-                    <span>Apply wash sale rule</span>
-                </label>
-
-                <label class="toggle">
-                    <input type="checkbox" id="respectFrozenToggle">
-                    <span>Hold back frozen UTXOs</span>
-                </label>
-            </div>
-
-            <div class="controls controls--links">
-                <button type="button" id="demoButton" class="button button--link">Running a test? Load demo profile</button>
-                <input type="file" id="importInput" class="is-hidden" accept=".csv,text/csv"
-                    title="Transaction history CSV" aria-label="Transaction history CSV file">
-                <button type="button" id="importButton" class="button button--ghost">Import history (CSV)</button>
-                <button type="button" id="export8949Button" class="button button--ghost" disabled>Export Form 8949</button>
-                <button type="button" id="exportAuditButton" class="button button--ghost" disabled>Export working paper</button>
-                <button type="button" id="forgetButton" class="button button--ghost">Forget saved labels</button>
-            </div>
-
-            <output class="status" id="statusLine"></output>
-        </section>
-
-        <nav class="tabs" id="tabs">
-            <button type="button" class="tab is-active" data-view="dashboard">Dashboard</button>
-            <button type="button" class="tab" data-view="audit">Disposals</button>
-            <button type="button" class="tab" data-view="utxo">UTXO manager</button>
-            <button type="button" class="tab" data-view="addresses">Addresses</button>
-            <button type="button" class="tab" data-view="notices">Notices <span class="pill" id="noticeCount">0</span></button>
-        </nav>
-
-        <section class="view" id="view-dashboard">
-            <div class="stats">
-                <div class="stat">
-                    <div class="stat__value" id="dbNetWorth">—</div>
-                    <div class="stat__label">Portfolio value</div>
+            <nav aria-label="Workspace">
+                <div class="tabs" id="tabs" role="tablist" aria-label="Workspace views" aria-orientation="vertical">
+                <button type="button" class="tab is-active" id="tab-dashboard" role="tab" aria-controls="view-dashboard" aria-selected="true" tabindex="0" data-view="dashboard" data-heading="Portfolio overview" data-description="Review balances, cost basis, and allocation from your local ledger.">
+                    <span class="tab__icon" aria-hidden="true">◫</span><span class="tab__label">Overview</span>
+                </button>
+                <button type="button" class="tab" id="tab-audit" role="tab" aria-controls="view-audit" aria-selected="false" tabindex="-1" data-view="audit" data-heading="Disposals" data-description="Review realised gains and prepare year-specific reporting exports.">
+                    <span class="tab__icon" aria-hidden="true">↗</span><span class="tab__label">Disposals</span>
+                </button>
+                <button type="button" class="tab" id="tab-utxo" role="tab" aria-controls="view-utxo" aria-selected="false" tabindex="-1" data-view="utxo" data-heading="Tax lots" data-description="Inspect the positions that remain open and manage lot labels and freezes.">
+                    <span class="tab__icon" aria-hidden="true">▤</span><span class="tab__label">Tax lots</span>
+                </button>
+                <button type="button" class="tab" id="tab-addresses" role="tab" aria-controls="view-addresses" aria-selected="false" tabindex="-1" data-view="addresses" data-heading="Addresses" data-description="Derive watch-only Bitcoin addresses from an extended public key.">
+                    <span class="tab__icon" aria-hidden="true">◎</span><span class="tab__label">Addresses</span>
+                </button>
+                <button type="button" class="tab" id="tab-notices" role="tab" aria-controls="view-notices" aria-selected="false" tabindex="-1" data-view="notices" data-heading="Review notices" data-description="Review rejected import rows, missing basis, and audit warnings.">
+                    <span class="tab__icon" aria-hidden="true">◇</span><span class="tab__label">Notices</span><span class="pill is-hidden" id="noticeCount">0</span>
+                </button>
                 </div>
-                <div class="stat">
-                    <div class="stat__value" id="dbCostBasis">—</div>
-                    <div class="stat__label">Cost basis held</div>
+            </nav>
+            <footer class="sidebar__footer">
+                <span class="offline" id="offlineBadge" title="Outbound requests are blocked.">Offline workspace</span>
+                <span class="version" id="versionBadge"></span>
+            </footer>
+        </aside>
+
+        <main class="workspace" id="mainWorkspace">
+            <header class="masthead">
+                <div class="masthead__intro">
+                    <span class="badge" id="vaultBadge" role="status">Vault · Checking</span>
+                    <h1 id="viewHeading" tabindex="-1">Portfolio overview</h1>
+                    <p class="subtitle" id="viewDescription">Review balances, cost basis, and allocation from your local ledger.</p>
                 </div>
-                <div class="stat">
-                    <div class="stat__value" id="dbUnrealized">—</div>
-                    <div class="stat__label">Unrealised gain</div>
+                <div class="masthead__actions button-group">
+                    <details class="disclosure" id="localDataMenu">
+                        <summary class="button button--ghost">Local data</summary>
+                        <div class="disclosure__body disclosure__body--storage">
+                            <h2>Workspace storage</h2>
+                            <p class="hint">Encrypted backups require this account's OS keystore.</p>
+                            <button type="button" class="button button--ghost" id="backupButton" disabled>Save encrypted backup</button>
+                            <button type="button" class="button button--ghost" id="restoreButton" disabled>Restore from backup</button>
+                            <button type="button" class="button button--ghost" id="demoButton">Open demo workspace</button>
+                            <button type="button" class="button button--danger" id="forgetButton" disabled>Clear local workspace</button>
+                        </div>
+                    </details>
+                    <button type="button" id="importButton" class="button button--primary">Import CSV</button>
+                    <input type="file" id="importInput" class="is-hidden" accept=".csv,text/csv" aria-label="Transaction history CSV">
                 </div>
-                <div class="stat">
-                    <div class="stat__value" id="dbRoi">—</div>
-                    <div class="stat__label">Return on holdings</div>
-                </div>
+            </header>
+
+            <div class="banner banner--demo is-hidden" id="demoBanner" role="status">
+                <p><strong>Demo workspace.</strong> Changes to sample data stay in this session.</p>
+                <button type="button" id="exitDemoButton" class="button button--ghost button--small">Exit demo</button>
+            </div>
+            <div class="banner banner--danger is-hidden" id="secretBanner" role="alert">
+                <p><strong>Private material removed.</strong> <span id="secretBannerText"></span></p>
+            </div>
+            <div class="banner banner--danger is-hidden" id="storageBanner">
+                <p id="storageIssue" role="status"></p>
+                <button type="button" class="button button--ghost button--small is-hidden" id="retrySaveButton">Retry save</button>
             </div>
 
-            <div class="split">
-                <div class="card">
-                    <h2>Allocation</h2>
-                    <div class="allocation" id="allocationBar"></div>
-                    <ul class="legend" id="allocationLegend"></ul>
-                    <p class="hint" id="allocationHint"></p>
-                </div>
-
-                <div class="card">
-                    <h2>Holdings</h2>
-                    <div class="table-scroll">
-                        <table>
-                            <thead>
-                                <tr>
-                                    <th>Asset</th>
-                                    <th class="num">Quantity</th>
-                                    <th class="num">Cost basis</th>
-                                    <th class="num">Value</th>
-                                    <th class="num">Share</th>
-                                </tr>
-                            </thead>
-                            <tbody id="holdingsBody"></tbody>
-                        </table>
+            <section class="panel" id="auditSettings" aria-label="Audit controls">
+                <div class="controls">
+                    <label class="field">
+                        <span>Asset</span>
+                        <select id="assetSelect"></select>
+                    </label>
+                    <label class="field">
+                        <span>Mark price (USD)</span>
+                        <input id="markPriceInput" type="text" maxlength="64" spellcheck="false" autocomplete="off" inputmode="decimal" placeholder="Add price">
+                    </label>
+                    <label class="field">
+                        <span>Report year</span>
+                        <select id="taxYearSelect"></select>
+                    </label>
+                    <div class="controls__actions button-group">
+                        <details class="disclosure" id="auditDetails">
+                            <summary class="button button--ghost">Audit settings</summary>
+                            <div class="disclosure__body">
+                                <div class="settings-grid">
+                                    <label class="field">
+                        <span>Cost basis scenario</span>
+                        <select id="methodSelect"></select>
+                    </label>
+                                    <label class="field">
+                        <span>Filing status</span>
+                        <select id="filingStatusSelect"></select>
+                    </label>
+                                    <label class="field">
+                        <span>Other taxable income (USD)</span>
+                        <input id="otherIncomeInput" type="text" maxlength="64" spellcheck="false" autocomplete="off" inputmode="decimal" placeholder="0">
+                    </label>
+                                </div>
+                                <label class="toggle"><input type="checkbox" id="washSaleToggle"><span>Model wash-sale adjustments</span></label>
+                                <label class="toggle"><input type="checkbox" id="respectFrozenToggle"><span>Hold back frozen lots</span></label>
+                            </div>
+                        </details>
+                        <button type="button" id="auditButton" class="button button--ghost">Run audit</button>
                     </div>
                 </div>
-            </div>
-        </section>
+            </section>
+            <output class="status" id="statusLine" aria-live="polite"></output>
 
-        <section class="view is-hidden" id="view-audit">
-            <div class="stats">
-                <div class="stat">
-                    <div class="stat__value" id="stDisposals">0</div>
-                    <div class="stat__label">Disposals</div>
+            <section class="view" id="view-dashboard" role="tabpanel" aria-labelledby="tab-dashboard" tabindex="0">
+                <div class="empty-hero is-hidden" id="overviewEmpty">
+                    <div class="empty-hero__content">
+                        <h2>Start with your transaction history</h2>
+                        <p>A BTC or ETH CSV gives BitTax the dates, amounts, and USD prices it needs to calculate your positions.</p>
+                        <div class="button-group"><button class="button button--primary" id="importEmptyButton" type="button">Import CSV</button><button class="button button--ghost" id="demoEmptyButton" type="button">Try demo</button></div>
+                    </div>
+                    <div class="empty-hero__art" aria-hidden="true"><i></i><i></i><i></i><b></b></div>
+                </div>
+                <div class="flow" id="overviewResults">
+                    <div class="stats stats--overview">
+                <div class="stat stat--accent">
+                    <div class="stat__label" id="dbNetWorthLabel">Portfolio value</div>
+                    <div class="stat__value" id="dbNetWorth">—</div>
                 </div>
                 <div class="stat">
+                    <div class="stat__label">Cost basis held</div>
+                    <div class="stat__value" id="dbCostBasis">—</div>
+                </div>
+                <div class="stat">
+                    <div class="stat__label">Unrealised gain</div>
+                    <div class="stat__value" id="dbUnrealized">—</div>
+                </div>
+                <div class="stat">
+                    <div class="stat__label">Return on holdings</div>
+                    <div class="stat__value" id="dbRoi">—</div>
+                </div>
+                    </div>
+                    <div class="split">
+                        <article class="card">
+                            <div class="card-heading"><h2>Holdings</h2><span class="quiet">USD valuation</span></div>
+                <div class="table-scroll" role="region" aria-label="Holdings" tabindex="0">
+                    <table aria-label="Holdings">
+                        <thead><tr><th scope="col">Asset</th><th scope="col" class="num">Quantity</th><th scope="col" class="num">Cost basis</th><th scope="col" class="num">Value</th><th scope="col" class="num">Share</th></tr></thead>
+                        <tbody id="holdingsBody"></tbody>
+                    </table>
+                </div>
+                            <p class="empty-copy is-hidden" id="holdingsEmpty">No positions remain open in this ledger.</p>
+                        </article>
+                        <article class="card">
+                            <div class="card-heading"><h2>Allocation</h2><span class="quiet">By priced value</span></div>
+                            <div class="allocation" id="allocationBar" aria-hidden="true"></div>
+                            <ul class="legend" id="allocationLegend"></ul>
+                            <p class="hint" id="allocationHint"></p>
+                        </article>
+                    </div>
+                </div>
+            </section>
+
+            <section class="view is-hidden" id="view-audit" role="tabpanel" aria-labelledby="tab-audit" tabindex="0">
+                <div class="stats">
+                <div class="stat">
+                    <div class="stat__label">Disposal rows</div>
+                    <div class="stat__value" id="stDisposals">—</div>
+                </div>
+                <div class="stat">
+                    <div class="stat__label">Short-term gain</div>
                     <div class="stat__value" id="stShortTerm">—</div>
-                    <div class="stat__label">Short-term result</div>
                 </div>
                 <div class="stat">
+                    <div class="stat__label">Long-term gain</div>
                     <div class="stat__value" id="stLongTerm">—</div>
-                    <div class="stat__label">Long-term result</div>
                 </div>
                 <div class="stat">
+                    <div class="stat__label">Net gain</div>
                     <div class="stat__value" id="stNet">—</div>
-                    <div class="stat__label">Net result</div>
                 </div>
                 <div class="stat stat--accent">
-                    <div class="stat__value" id="stTax">—</div>
                     <div class="stat__label" id="stTaxLabel">Estimated federal tax</div>
+                    <div class="stat__value" id="stTax">—</div>
                 </div>
-            </div>
-
-            <div class="card">
-                <div class="table-scroll">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>Sold</th>
-                                <th>Acquired</th>
-                                <th>Held</th>
-                                <th class="num">Quantity</th>
-                                <th class="num">Proceeds</th>
-                                <th class="num">Cost basis</th>
-                                <th class="num">Gain / loss</th>
-                                <th>Flags</th>
-                                <th>Note</th>
-                            </tr>
-                        </thead>
+                </div>
+                <article class="card">
+                    <div class="card-heading card-heading--actions">
+                        <div><h2>Disposal records</h2><p class="hint">Summary cards cover all years. The estimate and 8949-style CSV use the report year.</p></div>
+                        <div class="button-group">
+                            <button type="button" id="export8949Button" class="button button--primary button--small" disabled>Export 8949-style CSV</button>
+                            <button type="button" id="exportAuditButton" class="button button--ghost button--small" disabled>Export working paper</button>
+                        </div>
+                    </div>
+                    <p class="basis-alert hint is-hidden" id="basisAlert">Totals include provisional values for disposals with missing basis. Review Notices before reporting.</p>
+                    <div class="table-filter">
+                        <label class="field">
+                        <span>Show</span>
+                        <select id="disposalScope"><option value="all">All years</option><option value="year">Report year</option></select>
+                    </label>
+                    </div>
+                <div class="table-scroll" role="region" aria-label="Disposal records" tabindex="0">
+                    <table aria-label="Disposal records">
+                        <thead><tr><th scope="col">Sold</th><th scope="col">Acquired</th><th scope="col">Held</th><th scope="col" class="num">Quantity</th><th scope="col" class="num">Proceeds</th><th scope="col" class="num">Basis</th><th scope="col" class="num">Gain / loss</th><th scope="col">Flags</th><th scope="col">Note</th></tr></thead>
                         <tbody id="disposalsBody"></tbody>
                     </table>
                 </div>
-                <p class="hint" id="disposalsEmpty">Run an audit to see disposals.</p>
-            </div>
-        </section>
+                    <p class="empty-copy" id="disposalsEmpty">No disposal records match this view.</p>
+                <div class="pager is-hidden" id="disposalPager" role="group" aria-label="Disposal pages">
+                    <span id="disposalRange" aria-live="polite"></span>
+                    <div class="button-group">
+                        <button class="button button--ghost button--small" type="button" id="disposalPrev">Previous</button>
+                        <button class="button button--ghost button--small" type="button" id="disposalNext">Next</button>
+                    </div>
+                </div>
+                </article>
+            </section>
 
-        <section class="view is-hidden" id="view-utxo">
-            <div class="stats">
+            <section class="view is-hidden" id="view-utxo" role="tabpanel" aria-labelledby="tab-utxo" tabindex="0">
+                <div class="stats">
                 <div class="stat">
-                    <div class="stat__value" id="utxoCount">0</div>
                     <div class="stat__label">Open lots</div>
+                    <div class="stat__value" id="utxoCount">—</div>
                 </div>
                 <div class="stat">
-                    <div class="stat__value" id="utxoQuantity">—</div>
                     <div class="stat__label">Quantity held</div>
+                    <div class="stat__value" id="utxoQuantity">—</div>
                 </div>
                 <div class="stat">
-                    <div class="stat__value" id="utxoBasis">—</div>
                     <div class="stat__label">Cost basis</div>
+                    <div class="stat__value" id="utxoBasis">—</div>
                 </div>
                 <div class="stat">
-                    <div class="stat__value" id="utxoValue">—</div>
                     <div class="stat__label">Current value</div>
+                    <div class="stat__value" id="utxoValue">—</div>
                 </div>
-            </div>
-
-            <div class="card">
-                <p class="hint">
-                    Freezing a lot holds it back from cost-basis selection, so a frozen coin is only
-                    drawn on when nothing else is left — and you are told when that happens.
-                    Labels and freezes are saved encrypted on this machine.
-                </p>
-                <div class="table-scroll">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>Status</th>
-                                <th>Acquired</th>
-                                <th class="num">Quantity</th>
-                                <th class="num">Cost basis</th>
-                                <th class="num">Value</th>
-                                <th>Label</th>
-                                <th>Action</th>
-                            </tr>
-                        </thead>
+                </div>
+                <article class="card">
+                    <div class="card-heading"><div><h2>Open positions</h2><p class="hint">A lot freeze changes cost-basis selection in BitTax.</p></div></div>
+                <div class="table-scroll" role="region" aria-label="Open tax lots" tabindex="0">
+                    <table aria-label="Open tax lots">
+                        <thead><tr><th scope="col">Status</th><th scope="col">Acquired</th><th scope="col" class="num">Quantity</th><th scope="col" class="num">Basis</th><th scope="col" class="num">Value</th><th scope="col">Label</th><th scope="col">Action</th></tr></thead>
                         <tbody id="utxoBody"></tbody>
                     </table>
                 </div>
-                <p class="hint" id="utxoEmpty">Run an audit to see open lots.</p>
-            </div>
-        </section>
-
-        <section class="view is-hidden" id="view-addresses">
-            <div class="card">
-                <h2>Derived addresses</h2>
-                <p class="hint" id="deriveIntro">
-                    Expands the extended public key above into the addresses your wallet would use.
-                    Watch-only: this needs no private key, and derives nothing that can spend.
-                </p>
-
-                <div class="controls">
-                    <label class="field">
-                        <span class="field__label">Chain</span>
-                        <select id="deriveChainSelect">
-                            <option value="0">Receive (external)</option>
-                            <option value="1">Change (internal)</option>
-                        </select>
-                    </label>
-                    <label class="field">
-                        <span class="field__label">Start index</span>
-                        <input type="text" id="deriveStartInput" value="0" spellcheck="false" autocomplete="off">
-                    </label>
-                    <label class="field">
-                        <span class="field__label">How many</span>
-                        <input type="text" id="deriveCountInput" value="20" spellcheck="false" autocomplete="off">
-                    </label>
-                    <button type="button" id="deriveButton" class="button button--primary">Derive</button>
+                    <p class="empty-copy" id="utxoEmpty">No open lots for the selected asset.</p>
+                <div class="pager is-hidden" id="lotPager" role="group" aria-label="Tax lot pages">
+                    <span id="lotRange" aria-live="polite"></span>
+                    <div class="button-group">
+                        <button class="button button--ghost button--small" type="button" id="lotPrev">Previous</button>
+                        <button class="button button--ghost button--small" type="button" id="lotNext">Next</button>
+                    </div>
                 </div>
+                </article>
+            </section>
 
-                <div class="table-scroll">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>Path</th>
-                                <th>Address</th>
-                                <th>Public key</th>
-                            </tr>
-                        </thead>
+            <section class="view is-hidden" id="view-addresses" role="tabpanel" aria-labelledby="tab-addresses" tabindex="0">
+                <article class="card">
+                    <div class="card-heading"><div><h2>Derive an address range</h2><p class="hint" id="deriveIntro">Use an account-level xpub, ypub, or zpub. The key stays in this session.</p></div></div>
+                    <div class="address-controls">
+                        <label class="field">
+                        <span>Extended public key</span>
+                        <input id="keyInput" type="text" maxlength="256" spellcheck="false" autocomplete="off" placeholder="xpub… / ypub… / zpub…">
+                    </label>
+                        <div class="controls">
+                            <label class="field">
+                        <span>Chain</span>
+                        <select id="deriveChainSelect"><option value="0">Receive</option><option value="1">Change</option></select>
+                    </label>
+                            <label class="field">
+                        <span>Start index</span>
+                        <input type="text" id="deriveStartInput" value="0" inputmode="numeric" autocomplete="off">
+                    </label>
+                            <label class="field">
+                        <span>Count</span>
+                        <input type="text" id="deriveCountInput" value="20" inputmode="numeric" autocomplete="off">
+                    </label>
+                            <button type="button" id="deriveButton" class="button button--primary" disabled>Derive addresses</button>
+                        </div>
+                    </div>
+                </article>
+                <article class="card">
+                    <div class="card-heading"><h2>Derived addresses</h2></div>
+                <div class="table-scroll" role="region" aria-label="Derived addresses" tabindex="0">
+                    <table aria-label="Derived addresses">
+                        <thead><tr><th scope="col">Path</th><th scope="col">Address</th><th scope="col">Public key</th></tr></thead>
                         <tbody id="addressesBody"></tbody>
                     </table>
                 </div>
-                <p class="hint" id="addressesEmpty">Enter an extended public key above, then derive.</p>
-            </div>
-        </section>
+                    <p class="empty-copy" id="addressesEmpty">Derived addresses will appear here.</p>
+                </article>
+            </section>
 
-        <section class="view is-hidden" id="view-notices">
-            <div class="card">
-                <h2>Notices</h2>
-                <ul class="notices" id="noticesList"></ul>
-                <p class="hint" id="noticesEmpty">No notices.</p>
-            </div>
-        </section>
+            <section class="view is-hidden" id="view-notices" role="tabpanel" aria-labelledby="tab-notices" tabindex="0">
+                <article class="card">
+                    <div class="card-heading"><h2>Audit notices</h2></div>
+                    <ul class="notices" id="noticesList"></ul>
+                    <p class="empty-copy" id="noticesEmpty">There are no notices to review.</p>
+                </article>
+            </section>
 
-        <footer class="footer">
-            <p>
-                Estimates only, for planning. Federal tax is modelled without state tax, AMT, credits,
-                phase-outs or prior-year carryforwards, and the rate tables ship unverified — check them
-                against the IRS revenue procedure for your year before filing. This is not tax advice.
-            </p>
-        </footer>
+            <footer class="footer">Federal estimates are for planning. Review the filing guidance and report details before using an export.</footer>
+        </main>
     </div>
-
     <script type="module" src="./app.js"></script>
 </body>
-
 </html>

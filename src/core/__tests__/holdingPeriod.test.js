@@ -45,3 +45,10 @@ test('invalid dates are rejected instead of becoming NaN', () => {
     assert.throws(() => parseDate('not a date'), /Unrecognised date/);
     assert.throws(() => parseDate(Number.NaN), /Invalid timestamp/);
 });
+
+test('rejects impossible ISO timestamps and preserves genuine years below 100', () => {
+    assert.throws(() => parseDate('2024-02-31T12:00:00Z'), /Date does not exist/);
+    assert.throws(() => parseDate(1e20), /Invalid timestamp/);
+    assert.equal(parseDate('0099-01-02'), parseDate('0099-01-02T00:00:00Z'));
+    assert.equal(oneYearAnniversary(parseDate('0098-01-02')), parseDate('0099-01-02'));
+});

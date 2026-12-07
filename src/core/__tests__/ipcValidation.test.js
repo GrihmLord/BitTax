@@ -63,12 +63,10 @@ test('unknown assets and unknown settings are dropped, not trusted', () => {
     assert.equal(clean.settings.taxYear, null, 'a non-integer year is rejected');
 });
 
-test('an unrecognised transaction type becomes a BUY rather than passing through', () => {
-    const clean = validateVaultPayload({
+test('an unrecognised transaction type is rejected without changing classification', () => {
+    assert.throws(() => validateVaultPayload({
         histories: { BTC: [{ id: 'a', type: 'TRANSFER', date: '2023-01-01', amount: '1', price: '1' }] },
-    });
-
-    assert.equal(clean.histories.BTC[0].type, 'BUY');
+    }), /type must be BUY or SELL/);
 });
 
 test('oversized input is refused', () => {

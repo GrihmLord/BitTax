@@ -5,6 +5,7 @@
   "author": "Grihm",
   "license": "UNLICENSED",
   "main": "main.js",
+  "type": "commonjs",
   "private": true,
   "scripts": {
     "electron": "electron .",
@@ -13,7 +14,9 @@
     "dist:all": "electron-builder --win nsis --mac dmg --linux AppImage",
     "test": "node scripts/test.mjs",
     "verify": "node verify_audit.mjs && node verify_privacy.mjs",
-    "check": "npm test && npm run verify"
+    "verify:desktop": "node tests/desktop/smoke.mjs",
+    "lint": "node scripts/check-syntax.mjs",
+    "check": "npm run lint && npm test && npm run verify"
   },
   "build": {
     "appId": "com.bittax.audit",
@@ -52,6 +55,9 @@
       "src/core/**/*",
       "src/main/**/*",
       "!src/core/__tests__/**",
+      "!src/main/__tests__/**",
+      "!renderer/__tests__/**",
+      "renderer/__tests__/fixtures/demoProfile.js",
       "!node_modules/**/*"
     ]
   },

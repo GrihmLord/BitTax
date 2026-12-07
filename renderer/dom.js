@@ -77,10 +77,10 @@ export const cell = (text, className) => el('td', { text, class: className });
  * Builds a text input bound to a change handler. Used instead of
  * `contenteditable`, which pastes arbitrary HTML into the document.
  */
-export const editableCell = (value, placeholder, onCommit) => {
+export const editableCell = (value, placeholder, onCommit, { label = placeholder, maxLength = 512 } = {}) => {
     const input = el('input', {
         class: 'cell-input',
-        attrs: { type: 'text', value: value || '', placeholder, maxlength: '512', spellcheck: 'false' },
+        attrs: { type: 'text', value: value || '', placeholder, maxlength: maxLength, 'aria-label': label, spellcheck: 'false' },
         on: {
             change: (event) => onCommit(event.target.value),
             blur: (event) => onCommit(event.target.value),

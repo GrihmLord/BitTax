@@ -27,9 +27,9 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** Directories searched for test files, relative to the repository root. */
-const TEST_DIRECTORIES = ['src/core/__tests__'];
+const TEST_DIRECTORIES = ['src/core/__tests__', 'src/main/__tests__', 'renderer/__tests__'];
 
-const TEST_FILE = /\.test\.(js|mjs)$/;
+const TEST_FILE = /\.test\.(js|mjs|cjs)$/;
 
 const collect = (relativeDir) => {
     const absolute = path.join(ROOT, relativeDir);

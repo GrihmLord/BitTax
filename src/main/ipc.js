@@ -10,12 +10,16 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
 
-const vault = require('./vault.js');
+const { createVault, VaultError } = require('./vault.js');
 
 const MAX_EXPORT_BYTES = 32 * 1024 * 1024;
 const MAX_LABEL_LENGTH = 512;
 const MAX_NOTE_LENGTH = 2048;
 const MAX_ENTRIES = 10000;
+const MAX_TRANSACTION_ID_LENGTH = 256;
+const MAX_LOT_ID_LENGTH = MAX_TRANSACTION_ID_LENGTH + 'lot:'.length;
+const SUPPORTED_ASSETS = ['BTC', 'ETH'];
+const FILING_STATUSES = ['single', 'married_joint', 'married_separate', 'head_of_household'];
 
 const MAX_KEY_LENGTH = 256;
 
@@ -25,6 +29,8 @@ const CHANNELS = Object.freeze({
     VAULT_LOAD: 'bittax:vault:load',
     VAULT_SAVE: 'bittax:vault:save',
     VAULT_CLEAR: 'bittax:vault:clear',
+    VAULT_BACKUP: 'bittax:vault:backup',
+    VAULT_RESTORE: 'bittax:vault:restore',
     EXPORT_CSV: 'bittax:export:csv',
     DERIVE_STATUS: 'bittax:derive:status',
     DERIVE_ADDRESSES: 'bittax:derive:addresses',
@@ -56,6 +62,8 @@ const asBoundedString = (value, max, field) => {
 
 const asPlainObject = (value, field) => {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) invalid(`${field} must be an object`);
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) invalid(`${field} must be an object`);
     return value;
 };
 
@@ -65,16 +73,14 @@ const validateLotState = (raw) => {
     const entries = Object.entries(source);
     if (entries.length > MAX_ENTRIES) invalid(`lotState holds more than ${MAX_ENTRIES} entries`);
 
-    const clean = {};
-    for (const [id, state] of entries) {
-        asBoundedString(id, 256, 'lot id');
+    return Object.fromEntries(entries.map(([id, state]) => {
+        asBoundedString(id, MAX_LOT_ID_LENGTH, 'lot id');
         const value = asPlainObject(state, `lotState["${id}"]`);
-        clean[id] = {
+        return [id, {
             frozen: Boolean(value.frozen),
             label: asBoundedString(value.label ?? '', MAX_LABEL_LENGTH, `label for ${id}`),
-        };
-    }
-    return clean;
+        }];
+    }));
 };
 
 /** Validates the note map: `{ 'tx-1': 'Gift to family' }`. */
@@ -83,12 +89,10 @@ const validateNotes = (raw) => {
     const entries = Object.entries(source);
     if (entries.length > MAX_ENTRIES) invalid(`txNotes holds more than ${MAX_ENTRIES} entries`);
 
-    const clean = {};
-    for (const [id, note] of entries) {
-        asBoundedString(id, 256, 'transaction id');
-        clean[id] = asBoundedString(note, MAX_NOTE_LENGTH, `note for ${id}`);
-    }
-    return clean;
+    return Object.fromEntries(entries.map(([id, note]) => {
+        asBoundedString(id, MAX_TRANSACTION_ID_LENGTH, 'transaction id');
+        return [id, asBoundedString(note, MAX_NOTE_LENGTH, `note for ${id}`)];
+    }));
 };
 
 /** Fields a persisted transaction may carry. Anything else is dropped. */
@@ -101,13 +105,15 @@ const TX_NUMERIC_FIELDS = ['amount', 'price', 'fee'];
  * exact integers, and round-tripping them through a JSON number would reintroduce
  * the floating point error the engine exists to avoid.
  */
-const validateTransaction = (raw, index) => {
+const validateTransaction = (raw, index, asset) => {
     const tx = asPlainObject(raw, `history[${index}]`);
+    if (tx.type !== 'BUY' && tx.type !== 'SELL') invalid(`history[${index}].type must be BUY or SELL`);
+    if (tx.asset != null && tx.asset !== asset) invalid(`history[${index}].asset must match ${asset}`);
     const clean = {
-        id: asBoundedString(String(tx.id ?? `tx-${index}`), 256, `history[${index}].id`),
-        type: tx.type === 'SELL' ? 'SELL' : 'BUY',
+        id: asBoundedString(String(tx.id ?? `tx-${index}`), MAX_TRANSACTION_ID_LENGTH, `history[${index}].id`),
+        type: tx.type,
         date: asBoundedString(String(tx.date ?? ''), 64, `history[${index}].date`),
-        asset: ['BTC', 'ETH'].includes(tx.asset) ? tx.asset : 'BTC',
+        asset,
         isCoinJoin: Boolean(tx.isCoinJoin),
         isLightning: Boolean(tx.isLightning),
     };
@@ -128,13 +134,13 @@ const validateHistories = (raw) => {
     let total = 0;
 
     for (const [asset, list] of Object.entries(source)) {
-        if (!['BTC', 'ETH'].includes(asset)) continue;
+        if (!SUPPORTED_ASSETS.includes(asset)) continue;
         if (!Array.isArray(list)) invalid(`histories.${asset} must be an array`);
 
         total += list.length;
         if (total > MAX_ENTRIES) invalid(`Saved history holds more than ${MAX_ENTRIES} transactions`);
 
-        clean[asset] = list.map(validateTransaction);
+        clean[asset] = list.map((transaction, index) => validateTransaction(transaction, index, asset));
     }
 
     return clean;
@@ -146,7 +152,7 @@ const validateMarkPrices = (raw) => {
     const clean = {};
 
     for (const [asset, price] of Object.entries(source)) {
-        if (!['BTC', 'ETH'].includes(asset)) continue;
+        if (!SUPPORTED_ASSETS.includes(asset)) continue;
         clean[asset] = asBoundedString(String(price ?? ''), 64, `markPrices.${asset}`);
     }
 
@@ -158,11 +164,12 @@ const validateSettings = (raw) => {
     const source = asPlainObject(raw ?? {}, 'settings');
     return {
         method: ['FIFO', 'LIFO', 'HIFO'].includes(source.method) ? source.method : 'FIFO',
-        asset: ['BTC', 'ETH'].includes(source.asset) ? source.asset : 'BTC',
-        applyWashSale: Boolean(source.applyWashSale),
-        respectFrozen: Boolean(source.respectFrozen),
+        asset: SUPPORTED_ASSETS.includes(source.asset) ? source.asset : 'BTC',
+        applyWashSale: Boolean(source.applyWashSale ?? true),
+        respectFrozen: Boolean(source.respectFrozen ?? true),
         taxYear: Number.isInteger(source.taxYear) ? source.taxYear : null,
-        filingStatus: asBoundedString(source.filingStatus ?? 'single', 64, 'filingStatus'),
+        filingStatus: FILING_STATUSES.includes(source.filingStatus) ? source.filingStatus : 'single',
+        otherIncome: asBoundedString(source.otherIncome ?? '', 64, 'otherIncome'),
     };
 };
 
@@ -175,6 +182,13 @@ const validateVaultPayload = (raw) => {
         histories: validateHistories(payload.histories),
         markPrices: validateMarkPrices(payload.markPrices),
     };
+};
+
+const validateStoredWorkspace = async (raw) => {
+    const payload = validateVaultPayload(raw);
+    const { normaliseHistory } = await import('../core/transactions.js');
+    for (const [asset, rows] of Object.entries(payload.histories)) normaliseHistory(rows, asset);
+    return payload;
 };
 
 /**
@@ -194,7 +208,7 @@ const handleExportCsv = async ({ dialog, BrowserWindow }, _event, request) => {
     const text = asBoundedString(content, MAX_EXPORT_BYTES, 'content');
     if (text.trim() === '') invalid('Refusing to export an empty report');
 
-    const [window] = BrowserWindow.getAllWindows();
+    const window = BrowserWindow.fromWebContents(_event.sender);
     const result = await dialog.showSaveDialog(window, {
         title: 'Save audit report',
         defaultPath: safeCsvName(filename),
@@ -208,24 +222,89 @@ const handleExportCsv = async ({ dialog, BrowserWindow }, _event, request) => {
     return { ok: true, canceled: false, path: result.filePath };
 };
 
-const handleVaultLoad = async (context) => {
+const vaultFailure = (error) => {
+    if (!(error instanceof VaultError)) throw error;
+    return { ok: false, error: error.message, name: error.name, code: error.code };
+};
+
+const handleVaultLoad = async (vault) => {
     try {
-        const { exists, payload } = await vault.readVault(context);
-        return { ok: true, exists, payload: payload ? validateVaultPayload(payload) : null };
+        return { ok: true, ...await vault.load() };
     } catch (error) {
-        return { ok: false, exists: false, payload: null, error: error.message, name: error.name };
+        return { ...vaultFailure(error), exists: !(error.code === 'VAULT_UNAVAILABLE'), payload: null };
     }
 };
 
-const handleVaultSave = async (context, _event, request) => {
-    const payload = validateVaultPayload(request);
+const handleVaultSave = async (vault, request) => {
     try {
-        const { savedAt } = await vault.writeVault(context, payload);
-        return { ok: true, savedAt };
+        return { ok: true, ...await vault.save(request) };
     } catch (error) {
-        return { ok: false, error: error.message, name: error.name };
+        return vaultFailure(error);
     }
 };
+
+const handleVaultClear = async (vault) => {
+    try {
+        return { ok: true, ...await vault.clear() };
+    } catch (error) {
+        return vaultFailure(error);
+    }
+};
+
+const backupFilter = { name: 'BitTax encrypted workspace', extensions: ['bittax-vault', 'enc'] };
+
+const chooseBackupDestination = async (dialog, window) => {
+    const result = await dialog.showSaveDialog(window, {
+        title: 'Save encrypted BitTax backup',
+        defaultPath: 'BitTax-workspace.bittax-vault',
+        filters: [backupFilter],
+        properties: ['createDirectory', 'showOverwriteConfirmation'],
+    });
+    return result.canceled ? null : result.filePath;
+};
+
+const chooseBackupSource = async (dialog, window) => {
+    const result = await dialog.showOpenDialog(window, {
+        title: 'Choose encrypted BitTax backup',
+        filters: [backupFilter],
+        properties: ['openFile'],
+    });
+    return result.canceled ? null : result.filePaths[0];
+};
+
+const confirmWorkspaceRestore = async (dialog, window) => {
+    const result = await dialog.showMessageBox(window, {
+        type: 'warning',
+        title: 'Restore BitTax workspace',
+        message: 'Replace the local workspace with this backup?',
+        detail: 'This replaces the current history, settings, prices, notes, and lot labels.',
+        buttons: ['Restore workspace', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+    });
+    return result.response === 0;
+};
+
+const handleVaultTransfer = async (transfer) => {
+    try {
+        const result = await transfer();
+        return { ok: !result.canceled, ...result };
+    } catch (error) {
+        return { ...vaultFailure(error), canceled: false };
+    }
+};
+
+const handleVaultBackup = ({ dialog, BrowserWindow }, vault, event) => handleVaultTransfer(() =>
+    vault.backup(() => chooseBackupDestination(dialog, BrowserWindow.fromWebContents(event.sender))),
+);
+
+const handleVaultRestore = ({ dialog, BrowserWindow }, vault, event) => handleVaultTransfer(() =>
+    vault.restore(
+        () => chooseBackupSource(dialog, BrowserWindow.fromWebContents(event.sender)),
+        () => confirmWorkspaceRestore(dialog, BrowserWindow.fromWebContents(event.sender)),
+    ),
+);
 
 /**
  * Reports whether derivation is usable, without throwing.
@@ -266,33 +345,39 @@ const handleDeriveAddresses = async (_event, request) => {
     }
 };
 
-/**
- * Registers every privileged channel.
- *
- * @param {{ipcMain:object, dialog:object, safeStorage:object, app:object, BrowserWindow:object}} context
- */
-const registerIpcHandlers = (context) => {
-    const { ipcMain, app, safeStorage } = context;
+const assertTrustedSender = (event, entryUrl) => {
+    const frame = event?.senderFrame;
+    if (!frame || frame !== event.sender?.mainFrame || frame.url !== entryUrl) {
+        invalid('This IPC channel is available only to the BitTax workspace.');
+    }
+};
 
-    ipcMain.handle(CHANNELS.APP_INFO, () => ({
+const registerIpcHandlers = (context) => {
+    const { ipcMain, app, entryUrl } = context;
+    if (typeof entryUrl !== 'string' || entryUrl.length === 0) throw new TypeError('The BitTax entry URL is required.');
+    const vault = createVault(context, validateStoredWorkspace);
+    const handle = (channel, callback) => ipcMain.handle(channel, (event, request) => {
+        assertTrustedSender(event, entryUrl);
+        return callback(event, request);
+    });
+
+    handle(CHANNELS.APP_INFO, () => ({
         version: app.getVersion(),
         electron: process.versions.electron,
         offline: true,
         platform: process.platform,
     }));
 
-    ipcMain.handle(CHANNELS.VAULT_STATUS, async () => ({
-        ...vault.encryptionStatus(safeStorage),
-        hasVault: await vault.vaultExists(context),
-    }));
-
-    ipcMain.handle(CHANNELS.VAULT_LOAD, () => handleVaultLoad(context));
-    ipcMain.handle(CHANNELS.VAULT_SAVE, (event, request) => handleVaultSave(context, event, request));
-    ipcMain.handle(CHANNELS.VAULT_CLEAR, () => vault.clearVault(context));
-    ipcMain.handle(CHANNELS.EXPORT_CSV, (event, request) => handleExportCsv(context, event, request));
-
-    ipcMain.handle(CHANNELS.DERIVE_STATUS, () => handleDeriveStatus());
-    ipcMain.handle(CHANNELS.DERIVE_ADDRESSES, (event, request) => handleDeriveAddresses(event, request));
+    handle(CHANNELS.VAULT_STATUS, () => vault.status());
+    handle(CHANNELS.VAULT_LOAD, () => handleVaultLoad(vault));
+    handle(CHANNELS.VAULT_SAVE, (_event, request) => handleVaultSave(vault, request));
+    handle(CHANNELS.VAULT_CLEAR, () => handleVaultClear(vault));
+    handle(CHANNELS.VAULT_BACKUP, (event) => handleVaultBackup(context, vault, event));
+    handle(CHANNELS.VAULT_RESTORE, (event) => handleVaultRestore(context, vault, event));
+    handle(CHANNELS.EXPORT_CSV, (event, request) => handleExportCsv(context, event, request));
+    handle(CHANNELS.DERIVE_STATUS, () => handleDeriveStatus());
+    handle(CHANNELS.DERIVE_ADDRESSES, (event, request) => handleDeriveAddresses(event, request));
+    return { hasPending: vault.hasPending, flush: vault.flush };
 };
 
 module.exports = { registerIpcHandlers, CHANNELS, safeCsvName, validateVaultPayload };

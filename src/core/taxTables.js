@@ -3,9 +3,6 @@
  * US federal rate tables, as data.
  *
  * These figures are inflation-adjusted every year by an IRS revenue procedure.
- * Each year carries its `source` and a `verified` flag so a stale table is
- * visible rather than silent: the application refuses to present an unverified
- * table as a filing figure, and says which revenue procedure to check.
  *
  * Limits are the TOP of each bracket in whole dollars of taxable income.
  * Rates are basis points, so all arithmetic stays on integers.
@@ -27,6 +24,12 @@ export const FILING_STATUS_LABELS = Object.freeze({
 
 const ORDINARY_RATES_BP = [1000, 1200, 2200, 2400, 3200, 3500, 3700];
 const LONG_TERM_RATES_BP = [0, 1500, 2000];
+const NIIT_THRESHOLDS = Object.freeze({
+    [FILING_STATUS.SINGLE]: 200000,
+    [FILING_STATUS.MARRIED_JOINT]: 250000,
+    [FILING_STATUS.MARRIED_SEPARATE]: 125000,
+    [FILING_STATUS.HEAD_OF_HOUSEHOLD]: 200000,
+});
 
 /** Builds bracket objects from the six break points that define the seven ordinary bands. */
 const ordinary = (limits) => limits
@@ -42,7 +45,7 @@ export const TAX_YEARS = Object.freeze({
     2024: {
         year: 2024,
         source: 'IRS Rev. Proc. 2023-34',
-        verified: false,
+        verified: true,
         ordinary: {
             [FILING_STATUS.SINGLE]: ordinary([11600, 47150, 100525, 191950, 243725, 609350]),
             [FILING_STATUS.MARRIED_JOINT]: ordinary([23200, 94300, 201050, 383900, 487450, 731200]),
@@ -55,17 +58,12 @@ export const TAX_YEARS = Object.freeze({
             [FILING_STATUS.MARRIED_SEPARATE]: longTerm([47025, 291850]),
             [FILING_STATUS.HEAD_OF_HOUSEHOLD]: longTerm([63000, 551350]),
         },
-        niitThresholdDollars: {
-            [FILING_STATUS.SINGLE]: 200000,
-            [FILING_STATUS.MARRIED_JOINT]: 250000,
-            [FILING_STATUS.MARRIED_SEPARATE]: 125000,
-            [FILING_STATUS.HEAD_OF_HOUSEHOLD]: 200000,
-        },
+        niitThresholdDollars: NIIT_THRESHOLDS,
     },
     2025: {
         year: 2025,
         source: 'IRS Rev. Proc. 2024-40',
-        verified: false,
+        verified: true,
         ordinary: {
             [FILING_STATUS.SINGLE]: ordinary([11925, 48475, 103350, 197300, 250525, 626350]),
             [FILING_STATUS.MARRIED_JOINT]: ordinary([23850, 96950, 206700, 394600, 501050, 751600]),
@@ -78,12 +76,25 @@ export const TAX_YEARS = Object.freeze({
             [FILING_STATUS.MARRIED_SEPARATE]: longTerm([48350, 300000]),
             [FILING_STATUS.HEAD_OF_HOUSEHOLD]: longTerm([64750, 566700]),
         },
-        niitThresholdDollars: {
-            [FILING_STATUS.SINGLE]: 200000,
-            [FILING_STATUS.MARRIED_JOINT]: 250000,
-            [FILING_STATUS.MARRIED_SEPARATE]: 125000,
-            [FILING_STATUS.HEAD_OF_HOUSEHOLD]: 200000,
+        niitThresholdDollars: NIIT_THRESHOLDS,
+    },
+    2026: {
+        year: 2026,
+        source: 'IRS Rev. Proc. 2025-32',
+        verified: true,
+        ordinary: {
+            [FILING_STATUS.SINGLE]: ordinary([12400, 50400, 105700, 201775, 256225, 640600]),
+            [FILING_STATUS.MARRIED_JOINT]: ordinary([24800, 100800, 211400, 403550, 512450, 768700]),
+            [FILING_STATUS.MARRIED_SEPARATE]: ordinary([12400, 50400, 105700, 201775, 256225, 384350]),
+            [FILING_STATUS.HEAD_OF_HOUSEHOLD]: ordinary([17700, 67450, 105700, 201750, 256200, 640600]),
         },
+        longTerm: {
+            [FILING_STATUS.SINGLE]: longTerm([49450, 545500]),
+            [FILING_STATUS.MARRIED_JOINT]: longTerm([98900, 613700]),
+            [FILING_STATUS.MARRIED_SEPARATE]: longTerm([49450, 306850]),
+            [FILING_STATUS.HEAD_OF_HOUSEHOLD]: longTerm([66200, 579600]),
+        },
+        niitThresholdDollars: NIIT_THRESHOLDS,
     },
 });
 
